@@ -2,9 +2,11 @@ import argparse
 import csv
 import dataclasses
 import json
+import random
+import statistics
 import subprocess
 import sys
-from collections import deque
+from collections import Counter, deque
 from pathlib import Path
 
 import pytest
@@ -12,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import simulation
-from peer import Peer
+from peer import Peer, FREE_RIDER
 
 CFG = dataclasses.replace(simulation.cfg, n_pieces=10)      # small file: tests stay fast
 SIM = simulation.sim
@@ -185,18 +187,28 @@ def test_cli_capacity_sweep(tmp_path):
     assert all(r["up_cap"] == r["upload_bw"] for r in peers)    # the capacity reached the peers
     assert conf["sim"]["upload_bw"] == [500000, 1000000]
     assert [int(r["upload_bw"]) for r in summary] == [500000, 1000000]
-    assert all(r["n_runs"] == "2" and r["n_done"] == r["n_leechers"] == "40" for r in summary)
+    assert all(r["kind"] == "leecher" and r["up_cap"] == r["upload_bw"] for r in summary)
+    assert all(r["n_runs"] == "2" and r["n_done"] == r["n_peers"] == "40" for r in summary)
     assert float(summary[0]["ct_mean"]) > float(summary[1]["ct_mean"])
 
 
 def test_summarize_reports_unfinished_leechers():
-    row = lambda seed, ct: {"upload_bw": 10, "seed": seed, "kind": "leecher", "ct": ct}
+    row = lambda seed, ct: {"upload_bw": 10, "seed": seed, "kind": "leecher", "up_cap": 10, "ct": ct}
     [s] = simulation.summarize([row(0, 2.0), row(0, 4.0), row(1, 6.0), row(1, None),
-                                {"upload_bw": 10, "seed": 0, "kind": "seed", "ct": 0.0}])
-    assert (s["n_runs"], s["n_leechers"], s["n_done"]) == (2, 4, 3)
+                                {"upload_bw": 10, "seed": 0, "kind": "seed", "up_cap": 10, "ct": 0.0}])
+    assert (s["n_runs"], s["n_peers"], s["n_done"]) == (2, 4, 3)
     assert s["ct_mean"] == pytest.approx(4.0) and s["ct_max"] == 6.0
     [empty] = simulation.summarize([row(0, None)])
     assert empty["n_done"] == 0 and empty["ct_mean"] is None and empty["ct_max"] is None
+
+
+def test_summarize_splits_kinds_and_capacities():
+    row = lambda kind, cap, ct: {"upload_bw": None, "seed": 0, "kind": kind, "up_cap": cap, "ct": ct}
+    rows = [row(FREE_RIDER, 0, 9.0), row("leecher", 500, 4.0), row("leecher", 100, 8.0),
+            row("leecher", 500, 6.0), row("seed", 700, None)]
+    summary = simulation.summarize(rows)
+    assert [(r["kind"], r["up_cap"], r["n_peers"], r["ct_mean"]) for r in summary] == [
+        ("leecher", 100, 1, 8.0), ("leecher", 500, 2, 5.0), (FREE_RIDER, 0, 1, 9.0)]
 
 
 @pytest.mark.parametrize("bad", ["0", "-5", "abc", "inf", "nan"])
@@ -219,3 +231,170 @@ def test_cli_writes_outputs(tmp_path):
     assert len(peers) == 2 * 21 and {r["seed"] for r in peers} == {"0", "1"}
     assert {r["seed"] for r in series} == {"0", "1"}
     assert conf["seeds"] == [0, 1] and conf["cfg"]["n_pieces"] == 10
+
+
+# --- staggered arrivals ---
+
+def test_arrival_times():
+    n = 500
+    sim = lambda kind, **kw: {**SIM, "n_expected": n, "arrivals": kind, **kw}
+    times = lambda kind, **kw: simulation.arrival_times(sim(kind, **kw), random.Random(1))
+    assert times("flash") == [0.0] * n
+    assert times("constant", arrival_rate=2) == [k / 2 for k in range(1, n + 1)]
+    for kind, kw in [("poisson", {"arrival_rate": 2}), ("uniform", {"arrival_window": 100}),
+                     ("decay", {"arrival_tau": 30})]:
+        t = times(kind, **kw)
+        assert len(t) == n and t == sorted(t) and t[0] >= 0
+        assert t == times(kind, **kw)                               # same rng seed, same times
+    poisson = times("poisson", arrival_rate=2)
+    gaps = [b - a for a, b in zip([0.0] + poisson, poisson)]
+    assert statistics.mean(gaps) == pytest.approx(0.5, rel=0.15)    # exponential gaps with mean 1/rate
+    assert max(times("uniform", arrival_window=100)) <= 100
+    assert statistics.mean(times("uniform", arrival_window=100)) == pytest.approx(50, abs=5)
+    assert statistics.mean(times("decay", arrival_tau=30)) == pytest.approx(30, rel=0.15)
+
+
+@pytest.mark.parametrize("kind, param", [("poisson", {"arrival_rate": 4}), ("constant", {"arrival_rate": 4}),
+                                         ("uniform", {"arrival_window": 15}), ("decay", {"arrival_tau": 5})])
+def test_staggered_arrivals_full_run(monkeypatch, kind, param):
+    monkeypatch.setattr(Peer, "debug", True)
+    sim = small(arrivals=kind, **param)
+    env, m, swarm, out = simulation.build(CFG, sim, 0)
+    assert len(swarm) == sim["n_seeds"]                             # the other peers join during the run
+    run_until_done(env, m, sim)
+    assert m.all_done.triggered and m.n_done == sim["n_expected"]
+    non_seed = [p for p in swarm if p.kind != "seed"]
+    expected = simulation.arrival_times(sim, random.Random("arrivals-0"))
+    assert [p.stats.arrival_time for p in non_seed] == pytest.approx(expected)
+    for p in swarm:
+        assert len(p.neighbors) <= sim["n_neighbors"] and len(out[p]) <= sim["max_initiate"]
+        p.check_invariants()
+        r = m.rec[p.pid]
+        if r["kind"] != "seed":
+            assert r["t_arrival"] == p.stats.arrival_time
+            assert r["ct"] == pytest.approx(r["t_complete"] - r["t_arrival"]) and r["ct"] > 0
+
+
+# --- free-riders ---
+
+@pytest.mark.parametrize("fraction, n, expected", [(0.0, 200, 0), (0.25, 20, 5), (0.5, 5, 3), (0.1, 24, 2),
+                                                   (1.0, 7, 7)])
+def test_free_rider_count(fraction, n, expected):
+    assert simulation.free_rider_count(fraction, n) == expected
+
+
+def test_free_riders_full_run(monkeypatch):
+    monkeypatch.setattr(Peer, "debug", True)
+    sim = small(n_expected=20, free_riders=0.25)
+    env, m, swarm, _ = simulation.build(CFG, sim, 0)
+    run_until_done(env, m, sim)
+    rows = list(m.rec.values())
+    fr = [r for r in rows if r["kind"] == FREE_RIDER]
+    assert len(fr) == 5 and sum(r["kind"] == "leecher" for r in rows) == 15
+    assert all(r["ct"] is not None for r in rows if r["kind"] != "seed")
+    assert all(r["up"] == 0 and r["up_cap"] == 0 for r in fr)
+    gone = [p for p in swarm if p.kind == FREE_RIDER]
+    assert all(not p.alive and p.stats.departure_time == p.stats.completion_time for p in gone)
+    assert m.n_online == len(swarm) - len(gone)
+    for piece in range(CFG.n_pieces):
+        assert m.replicas[piece] == sum(piece in p.have for p in swarm if p.alive)
+    gone_ids = {p.pid for p in gone}
+    assert all(src not in gone_ids for p in swarm for _, _, src in p.stats.piece_log)
+
+
+# --- heterogeneous capacities ---
+
+@pytest.mark.parametrize("n, fractions, expected", [
+    (10, [0.5, 0.5], [5, 5]),
+    (15, [0.5, 0.3, 0.2], [8, 4, 3]),       # 7.5, 4.5, 3: the item left over goes to the first tie
+    (7, [1 / 3, 1 / 3, 1 / 3], [3, 2, 2]),
+    (3, [0.9, 0.1], [3, 0]),
+])
+def test_split_counts(n, fractions, expected):
+    assert simulation.split_counts(n, fractions) == expected
+
+
+@pytest.mark.parametrize("classes", [[], [(1, 0.5), (1, 0.5)], [(1, 0.5), (2, 0.4)], [(0, 1.0)], [(1, 1.5)]])
+def test_invalid_capacity_classes(classes):
+    with pytest.raises(ValueError):
+        simulation.validate_capacity_classes(classes)
+
+
+def test_capacity_classes_split_exactly_among_honest_leechers():
+    classes = [(250000, 0.5), (1000000, 0.3), (5000000, 0.2)]
+    _, m, _, _ = simulation.build(CFG, small(n_expected=20, free_riders=0.25, capacity_classes=classes), 0)
+    rows = list(m.rec.values())
+    assert Counter(r["up_cap"] for r in rows if r["kind"] == "leecher") == {250000: 8, 1000000: 4, 5000000: 3}
+    assert {r["up_cap"] for r in rows if r["kind"] == FREE_RIDER} == {0}
+    assert [r["up_cap"] for r in rows if r["kind"] == "seed"] == [SIM["upload_bw"]]
+    assert {r["capacity_classes"] for r in rows} == {"250000:0.5 1000000:0.3 5000000:0.2"}
+    assert {r["upload_bw"] for r in rows} == {None}
+
+
+def test_seed_capacity():
+    _, m, _, _ = simulation.build(CFG, small(n_seeds=2, seed_capacity=3000000), 0)
+    assert {(r["kind"], r["up_cap"]) for r in m.rec.values()} == {("seed", 3000000), ("leecher", SIM["upload_bw"])}
+
+
+@pytest.mark.parametrize("change", [{"choke_policy": "random"}, {"piece_policy": "sequential"}])
+def test_policies_share_free_riders_capacities_and_arrivals(change):
+    '''Same seed: the same peers are free-riders, with the same capacities and arrival times.'''
+    sim = small(n_expected=30, free_riders=0.2, capacity_classes=[(500000, 0.5), (2000000, 0.5)],
+                arrivals="poisson", arrival_rate=5)
+    setup = lambda c: [(r["peer"], r["kind"], r["up_cap"], r["t_arrival"]) for r in simulation.run_one(c, sim, 0)[0]]
+    assert setup(CFG) == setup(dataclasses.replace(CFG, **change))
+
+
+def test_run_parameters_in_both_csv_files():
+    rows, series = simulation.run_one(CFG, small(n_expected=10, n_seeds=2), 0)
+    assert {r["n_initial_seeds"] for r in rows} == {s["n_initial_seeds"] for s in series} == {2}
+    assert {r["n_expected"] for r in rows} == {s["n_expected"] for s in series} == {10}
+    assert series[-1]["n_seeds"] == 12                              # seeds online at the end: 2 + 10 completed
+
+
+# --- command line ---
+
+def run_cli(tmp_path, *args, check=True):
+    script = Path(simulation.__file__)
+    code = ("import sys, dataclasses, simulation as s;"
+            "s.cfg = dataclasses.replace(s.cfg, n_pieces=10);"
+            f"sys.argv = ['simulation.py', '--jobs', '1', '--out', {str(tmp_path)!r}, *{list(args)!r}];"
+            "s.main()")
+    return subprocess.run([sys.executable, "-c", code], cwd=script.parent, check=check, capture_output=True, text=True)
+
+
+def test_cli_new_options(tmp_path):
+    run_cli(tmp_path, "--seeds", "1", "--n-expected", "20", "--n-seeds", "2", "--until", "500",
+            "--free-riders", "0.25", "--capacity-classes", "5e5:0.6", "2e6:0.4", "--seed-capacity", "3e6",
+            "--arrivals", "uniform", "--arrival-window", "5")
+    conf = json.loads((tmp_path / "config.json").read_text())["sim"]
+    assert (conf["n_expected"], conf["n_seeds"], conf["until"], conf["free_riders"]) == (20, 2, 500, 0.25)
+    assert conf["capacity_classes"] == [[500000, 0.6], [2000000, 0.4]] and conf["seed_capacity"] == 3000000
+    assert conf["upload_bw"] is None
+    assert (conf["arrivals"], conf["arrival_window"]) == ("uniform", 5)
+    peers = list(csv.DictReader(open(tmp_path / "peers.csv")))
+    assert Counter(r["kind"] for r in peers) == {"seed": 2, "leecher": 15, FREE_RIDER: 5}
+    assert Counter(r["up_cap"] for r in peers if r["kind"] == "leecher") == {"500000": 9, "2000000": 6}
+    assert {r["up_cap"] for r in peers if r["kind"] == "seed"} == {"3000000"}
+    assert all(0 <= float(r["t_arrival"]) <= 5 for r in peers if r["kind"] != "seed")
+    assert {r["arrivals"] for r in peers} == {"uniform"} and {r["arrival_param"] for r in peers} == {"5.0"}
+    summary = list(csv.DictReader(open(tmp_path / "summary.csv")))
+    assert [(r["kind"], r["up_cap"], r["n_peers"], r["n_done"]) for r in summary] == [
+        ("leecher", "500000", "9", "9"), ("leecher", "2000000", "6", "6"), (FREE_RIDER, "0", "5", "5")]
+
+
+@pytest.mark.parametrize("args", [
+    ["--arrivals", "poisson"],                                          # missing --arrival-rate
+    ["--arrival-rate", "2"],                                            # not used by the default flash crowd
+    ["--arrivals", "uniform", "--arrival-window", "5", "--arrival-rate", "2"],
+    ["--capacities", "1e6", "--capacity-classes", "1e6:1"],
+    ["--capacity-classes", "1e6:0.5", "2e6:0.4"],                       # fractions do not sum to 1
+    ["--capacity-classes", "1e6"],                                      # no fraction
+    ["--free-riders", "1.5"],
+    ["--n-seeds", "0"],
+    ["--n-expected", "-3"],
+    ["--until", "inf"],
+])
+def test_cli_rejects_invalid_options(tmp_path, args):
+    res = run_cli(tmp_path, "--seeds", "1", *args, check=False)
+    assert res.returncode == 2 and "error" in res.stderr

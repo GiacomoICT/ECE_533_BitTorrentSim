@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from metrics import Metrics
 from msg import MsgKind, CHOKED
-from peer import Config, Peer
+from peer import Config, Peer, FREE_RIDER
 
 BW = 5 * 16 * 1024        # 16 KiB/s per slot -> one 16 KiB block per second
 CFG = Config(n_pieces=10, piece_size=64 * 1024)
@@ -291,3 +291,51 @@ def test_metrics_hooks():
         assert r["down"] == CFG.n_pieces
         assert r["t_complete"] == l.stats.completion_time
         assert r["from_seed"] == sum(src == 0 for _, _, src in l.stats.piece_log)
+
+
+def test_free_rider_never_uploads(monkeypatch):
+    monkeypatch.setattr(Peer, "debug", True)
+    env = simpy.Environment()
+    left, log = [], []
+    s = make(env, 0, seed=True)
+    honest = [make(env, i) for i in (1, 2, 3)]
+    fr = make(env, 4, bw=0, kind=FREE_RIDER, on_leave=left.append)
+    spy_sends(env, fr, log)
+    connect(s, *honest, fr)
+    env.run(until=HORIZON)
+    assert fr.stats.completion_time is not None
+    assert all(l.stats.completion_time is not None for l in honest)
+    assert fr.stats.bytes_up == 0 and not fr.unchoked and not fr.transfers
+    assert not any(kind == MsgKind.UNCHOKE for *_, kind in log)
+    assert all(src != fr.pid for l in honest for _, _, src in l.stats.piece_log)
+    # leaves as soon as it has the file
+    assert left == [fr] and not fr.alive
+    assert fr.stats.departure_time == fr.stats.completion_time
+    assert all(fr not in p.neighbors for p in [s, *honest])
+
+
+def test_free_rider_rejects_requests():
+    env = simpy.Environment()
+    s, fr, l = make(env, 0, seed=True), make(env, 1, bw=0, kind=FREE_RIDER), make(env, 2)
+    connect(s, fr, l)
+    result = {}
+
+    def request():
+        yield env.timeout(10)
+        assert fr.have and l not in fr.unchoked
+        done = env.event()
+        l.send(fr, MsgKind.REQUEST, min(fr.have), done)
+        result["value"] = yield done
+
+    env.process(request())
+    env.run(until=11)
+    assert result == {"value": CHOKED}
+    assert not fr.transfers
+
+
+def test_invalid_kind_rejected():
+    env = simpy.Environment()
+    with pytest.raises(ValueError):
+        make(env, 0, kind="nope")
+    with pytest.raises(ValueError):
+        make(env, 1, seed=True, kind=FREE_RIDER)          # a free-rider starts with no pieces

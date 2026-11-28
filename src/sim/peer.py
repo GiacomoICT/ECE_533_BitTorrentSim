@@ -8,6 +8,8 @@ from msg import Msg, MsgKind, OK, CHOKED, LEFT
 
 CHOKE_POLICIES = ("tft", "random")
 PIECE_POLICIES = ("rarest", "sequential", "random")
+FREE_RIDER = "freerider"
+KINDS = ("seed", "leecher", FREE_RIDER)
 
 
 @dataclass(frozen=True)
@@ -47,9 +49,10 @@ class Peer:
 
     """
         Defines a Peer object that represents a node in a BitTorrent Swarm.
-        A Peer is always able to receive message, upload and download pieces to/from
-        the swarm. Future implementation decisions will decide whether
-        seed/leecher/free-rider are subclasses or tuned versions of this class.
+        kind is "seed" (starts with every piece), "leecher" (honest downloader) or
+        "freerider". A free-rider downloads like a leecher but never uploads: it never
+        unchokes anyone, answers every REQUEST with CHOKED and leaves the swarm as soon
+        as it holds the whole file. It still sends HAVE and INTERESTED like any peer.
     """
 
     debug = False   # if True, check_invariants() runs after every dispatcher/download step
@@ -85,11 +88,18 @@ class Peer:
         self.alive = True
         self.stats = PeerStats(arrival_time=env.now)
         self.kind = kind or ("seed" if self.is_complete() else "leecher")
+        if self.kind not in KINDS:
+            raise ValueError(f"kind must be one of {KINDS}, got {self.kind!r}")
+        if self.kind == FREE_RIDER and self.have:
+            raise ValueError("a free-rider starts with no pieces")
+        self.uploads = self.kind != FREE_RIDER          # False: never unchokes, so never uploads
 
         if self.metrics is not None:
             self.metrics.on_join(self)                   # tells Metrics the peer has joined the swarm
 
-        self._procs = [env.process(self._dispatcher()), env.process(self._choker())]
+        self._procs = [env.process(self._dispatcher())]
+        if self.uploads:
+            self._procs.append(env.process(self._choker()))     # a free-rider never rechokes
         if self.is_complete():
             self._on_complete()
         else:
@@ -128,7 +138,7 @@ class Peer:
                     continue
                 match msg.kind:
                     case MsgKind.REQUEST:
-                        if src not in self.unchoked:
+                        if src not in self.unchoked:                # always true for a free-rider
                             msg.done.succeed(CHOKED)
                         else:
                             assert src not in self.transfers, "one outstanding request per peer"
@@ -147,8 +157,8 @@ class Peer:
                         self.wake()
                     case MsgKind.INTERESTED:
                         self.interested_peers.add(src)
-                        # fill a free slot now instead of waiting for the next rechoke
-                        if src not in self.unchoked and len(self.unchoked) < self.n_slots:
+                        # fill a free slot now instead of waiting for the next rechoke (free-riders never do)
+                        if self.uploads and src not in self.unchoked and len(self.unchoked) < self.n_slots:
                             self.unchoked.add(src)
                             self.send(src, MsgKind.UNCHOKE)
                     case MsgKind.NOT_INTERESTED:
@@ -199,7 +209,9 @@ class Peer:
 
     def _on_complete(self):
         self.stats.completion_time = self.env.now
-        if self.seed_time is not None:
+        if not self.uploads:
+            self.leave()                                # a free-rider never seeds: it leaves at once
+        elif self.seed_time is not None:
             self._procs.append(self.env.process(self._seed_then_leave()))
 
     def pick(self, candidates):

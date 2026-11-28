@@ -16,14 +16,14 @@ class Metrics:
     def __init__(self, env, n_pieces, n_expected, params):
         self.env = env
         self.M = n_pieces                   # number of pieces that composes the file
-        self.n_expected = n_expected        # number of non-seed peers will join the run
+        self.n_expected = n_expected        # number of non-seed peers (honest leechers + free-riders) that will join the run
         self.params = params                # params describing the run
 
         # Global swarm state
         self.replicas = [0] * n_pieces      # c_i = number of online peers holding piece i, +1 when peer joins with pieces or receives a new piece, -1 when peer leaves
         self.n_online = 0                   # n of peers in the swarm
         self.n_seeds = 0                    # n of seeds
-        self.n_done = 0                     # n of leechers that downloaded all the pieces
+        self.n_done = 0                     # n of non-seed peers (free-riders included) that downloaded all the pieces
 
         # Collect results
         self.rec = {}                       # peer_id -> one row of peers.csv, dict from peer id to peer's record, ie type, arrival time,...
@@ -96,7 +96,7 @@ class Metrics:
         self.n_seeds += 1                                       # add to count one more seed available
         self.n_done += 1                                        # add to count one more peer has completed the download
         if self.n_done == self.n_expected and not self.all_done.triggered:
-            self.all_done.succeed()                             # trigger event if all peers have completed the download
+            self.all_done.succeed()                             # trigger event if all non-seed peers have completed the download
 
     def sample(self):
         '''
@@ -108,7 +108,7 @@ class Metrics:
                                 entropy=norm_entropy(lc),                   # entropy
                                 min_rep=min(lc),                            # pieces with lowest n. of leechers that held them
                                 n_absent=sum(c == 0 for c in lc),           # pieces without leechers
-                                n_leechers=self.n_online - self.n_seeds,    # number of leechers
+                                n_leechers=self.n_online - self.n_seeds,    # online peers still downloading, free-riders included
                                 n_seeds=self.n_seeds))                      # number of seeds
 
     def sampler(self, dt):
