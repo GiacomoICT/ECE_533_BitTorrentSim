@@ -3,7 +3,10 @@
 
     1) Create the seeds and the non-seed peers (honest leechers and free-riders)
     2) Let the non-seed peers join: all at t=0 (flash crowd) or staggered in time, see arrival_times()
-    3) Collect statistics
+    3) Let them leave: free-riders as soon as they complete, honest leechers after a seeding time
+       drawn from their seeding class (see seeding_times()); the initial seeds never leave.
+       Peers that lose too many neighbors get new ones from the tracker (see Tracker)
+    4) Collect statistics
 
     Usage (from anywhere, with the project venv):
         python src/sim/simulation.py                 # 5 seeds, results/<timestamp>/
@@ -14,6 +17,7 @@
         python src/sim/simulation.py --seeds 10 --free-riders 0.2 --out results/fr_tft
         python src/sim/simulation.py --seeds 10 --arrivals poisson --arrival-rate 2 --out results/poisson
         python src/sim/simulation.py --seeds 10 --capacity-classes 250e3:0.5 1e6:0.3 5e6:0.2 --out results/classes
+        python src/sim/simulation.py --seeds 10 --arrivals poisson --arrival-rate 2 --seeding 5:0.83 300:0.17 --out results/churn
 
     Writes peers.csv (one row per peer per seed), series.csv (one row per sample per seed),
     summary.csv (one row per run capacity, peer kind and peer capacity) and config.json
@@ -51,10 +55,13 @@ sim = {
         "arrival_rate": None,       # peers/s, used by "poisson" and "constant"
         "arrival_window": None,     # seconds, used by "uniform"
         "arrival_tau": None,        # seconds, used by "decay"
+        "seeding": None,            # [(mean seconds, fraction), ...] seeding classes of the honest leechers;
+                                    # None = they never leave. Free-riders always leave as soon as they complete
         "until": 3600,              # safety cap, seconds (the run stops as soon as every non-seed peer completes)
         "sample_dt": 1.0,           # seconds between two rows of the series
         "n_neighbors": 50,          # max neighbors per peer (initiated + accepted)
         "max_initiate": 40,         # max connections a peer opens itself; the rest are left for incoming
+        "min_neighbors": 20,        # a peer that falls below this many neighbors asks the tracker again; 0 = never
 }
 
 ARRIVALS = ("flash", "poisson", "constant", "uniform", "decay")
@@ -68,10 +75,12 @@ def connect(p, candidates, rng, out, n_neighbors, max_initiate):
     '''
         p contacts the candidates in random order and opens connections until it has
         initiated max_initiate of them or has n_neighbors neighbors.
-        A candidate that already has n_neighbors refuses the connection.
+        A candidate that already has n_neighbors refuses the connection, and two complete
+        peers never connect (they have nothing to exchange).
         out[p] is the set of peers p initiated a connection to.
     '''
-    cands = [q for q in candidates if q is not p and q not in p.neighbors]
+    done = p.is_complete()
+    cands = [q for q in candidates if q is not p and q not in p.neighbors and not (done and q.is_complete())]
     rng.shuffle(cands)
     for q in cands:
         n_out = len(out[p] & p.neighbors)          # still-open connections p initiated
@@ -82,6 +91,39 @@ def connect(p, candidates, rng, out, n_neighbors, max_initiate):
         p.add_neighbor(q)
         q.add_neighbor(p)
         out[p].add(q)
+
+
+class Tracker:
+    '''
+        Refills neighbor lists. Every online peer reports each neighbor it loses (the neighbor left,
+        or the connection between two complete peers was closed). Once the current instant's events
+        are processed, each reporting peer that is still online with fewer than min_neighbors
+        neighbors contacts the tracker again, which returns every online peer, and connect()s to
+        them with the same limits as on arrival. min_neighbors = 0 disables refills.
+    '''
+
+    def __init__(self, env, swarm, rng, out, sim):
+        self.env, self.swarm, self.rng, self.out = env, swarm, rng, out
+        self.n_neighbors, self.max_initiate = sim["n_neighbors"], sim["max_initiate"]
+        self.min_neighbors = sim["min_neighbors"]
+        self.pending = set()
+        self.n_refills = 0
+
+    def neighbor_lost(self, p):
+        if self.min_neighbors <= 0:
+            return
+        if not self.pending:
+            self.env.process(self._refill())
+        self.pending.add(p)
+
+    def _refill(self):
+        yield self.env.timeout(0)       # wait for the rest of this instant, e.g. a whole departure
+        pending, self.pending = sorted(self.pending, key=lambda p: p.pid), set()
+        online = [q for q in self.swarm if q.alive]
+        for p in pending:
+            if p.alive and len(p.neighbors) < self.min_neighbors:
+                connect(p, online, self.rng, self.out, self.n_neighbors, self.max_initiate)
+                self.n_refills += 1
 
 
 def arrival_times(sim, rng):
@@ -132,18 +174,51 @@ def split_counts(n, fractions):
     return counts
 
 
-def validate_capacity_classes(classes):
-    '''Raise ValueError unless classes is a non-empty list of (capacity > 0, fraction in (0, 1]) summing to 1.'''
+def _validate_classes(classes, what, value_ok, value_text):
+    '''Raise ValueError unless classes is a non-empty list of (value, fraction in (0, 1]) summing to 1.'''
     if not classes:
-        raise ValueError("capacity classes must not be empty")
-    caps = [c for c, _ in classes]
-    if len(set(caps)) != len(caps):
-        raise ValueError("capacity classes list the same capacity twice")
-    if any(c <= 0 for c in caps) or any(not 0 < f <= 1 for _, f in classes):
-        raise ValueError("capacity classes need capacities > 0 and fractions in (0, 1]")
+        raise ValueError(f"{what} classes must not be empty")
+    values = [v for v, _ in classes]
+    if len(set(values)) != len(values):
+        raise ValueError(f"{what} classes list the same {what} twice")
+    if not all(value_ok(v) for v in values) or any(not 0 < f <= 1 for _, f in classes):
+        raise ValueError(f"{what} classes need {value_text} and fractions in (0, 1]")
     total = sum(f for _, f in classes)
     if abs(total - 1) > 1e-6:
-        raise ValueError(f"capacity class fractions must sum to 1, got {total:g}")
+        raise ValueError(f"{what} class fractions must sum to 1, got {total:g}")
+
+
+def validate_capacity_classes(classes):
+    '''Raise ValueError unless classes is a non-empty list of (capacity > 0, fraction in (0, 1]) summing to 1.'''
+    _validate_classes(classes, "capacity", lambda c: c > 0, "capacities > 0")
+
+
+def validate_seeding_classes(classes):
+    '''Raise ValueError unless classes is a non-empty list of (mean >= 0 or inf, fraction in (0, 1]) summing to 1.'''
+    _validate_classes(classes, "seeding", lambda m: m >= 0, "mean seeding times >= 0 (or inf)")   # nan fails too
+
+
+def seeding_times(sim, n_honest, rng):
+    '''
+        (class mean, seeding time) of each honest leecher, in seconds. Without seeding classes every
+        one stays forever (inf, inf). Otherwise the classes are split exactly (split_counts), the list
+        is shuffled with rng, and each peer draws an exponential seeding time with its class mean:
+        mean 0 = leaves as soon as it completes, mean inf = never leaves.
+    '''
+    classes = sim["seeding"]
+    if not classes:
+        return [(math.inf, math.inf)] * n_honest
+    validate_seeding_classes(classes)
+    counts = split_counts(n_honest, [f for _, f in classes])
+    means = [m for (m, _), k in zip(classes, counts) for _ in range(k)]
+    rng.shuffle(means)
+    draw = lambda m: m if m == 0 or math.isinf(m) else rng.expovariate(1 / m)
+    return [(m, draw(m)) for m in means]
+
+
+def format_seeding(classes):
+    '''Seeding classes as written in the CSV files, e.g. "5:0.83 300:0.17" or "0:0.8 inf:0.2".'''
+    return " ".join(f"{m:g}:{f:g}" for m, f in classes)
 
 
 def honest_capacities(sim, n_honest, rng):
@@ -183,18 +258,22 @@ def build(cfg, sim, seed):
         Peer ids 0..n_seeds-1 are the seeds, the following ones the non-seed peers in arrival order.
         With staggered arrivals only the seeds exist when build() returns: the other peers are
         created during the run and appended to the returned swarm list.
-        Free-riders, capacities and arrival times come from their own random streams, so runs
-        that differ only in policy share them.
+        Free-riders, capacities, seeding times and arrival times come from their own random streams,
+        so runs that differ only in policy share them.
+        Seeding classes apply to the honest leechers only: free-riders leave as soon as they
+        complete and the initial seeds never leave.
     '''
     env = simpy.Environment()
     n_seeds, n = sim["n_seeds"], sim["n_expected"]
     classes = sim["capacity_classes"]
+    seeding = sim["seeding"]
     seed_cap = sim["upload_bw"] if sim["seed_capacity"] is None else sim["seed_capacity"]
     arrival_key = ARRIVAL_PARAM.get(sim["arrivals"])
 
     free = set(random.Random(f"free-riders-{seed}").sample(range(n), free_rider_count(sim["free_riders"], n)))
     honest = [j for j in range(n) if j not in free]
     cap_of = dict(zip(honest, honest_capacities(sim, len(honest), random.Random(f"capacities-{seed}"))))
+    seeding_of = dict(zip(honest, seeding_times(sim, len(honest), random.Random(f"seeding-{seed}"))))
 
     m = metrics.Metrics(env, cfg.n_pieces, n_expected=n,
                         params={"seed": seed, "policy": cfg.choke_policy, "piece_policy": cfg.piece_policy,
@@ -203,24 +282,31 @@ def build(cfg, sim, seed):
                                 "seed_capacity": seed_cap, "free_riders": sim["free_riders"],
                                 "arrivals": sim["arrivals"],
                                 "arrival_param": sim[arrival_key] if arrival_key else None,
+                                "seeding": format_seeding(seeding) if seeding else None,
+                                "min_neighbors": sim["min_neighbors"],
                                 # not "n_seeds": series.csv already has that column (seeds online)
                                 "n_expected": n, "n_initial_seeds": n_seeds})
     swarm, out = [], {}
+    overlay = random.Random(f"overlay-{seed}")     # separate stream from the peers' rngs
+    tracker = Tracker(env, swarm, overlay, out, sim)
+    hooks = dict(on_leave=m.on_leave, metrics=m, on_neighbor_lost=tracker.neighbor_lost)
 
     def make(i):
         rng = random.Random(f"peer-{seed}-{i}")
+        j = i - n_seeds
         if i < n_seeds:
-            p = peer.Peer(env, i, cfg, rng, seed_cap, initial_pieces=range(cfg.n_pieces),
-                          on_leave=m.on_leave, metrics=m)
-        elif i - n_seeds in free:                  # never uploads, so its capacity is recorded as 0
-            p = peer.Peer(env, i, cfg, rng, 0, on_leave=m.on_leave, metrics=m, kind=peer.FREE_RIDER)
+            p = peer.Peer(env, i, cfg, rng, seed_cap, initial_pieces=range(cfg.n_pieces), **hooks)
+        elif j in free:                            # never uploads, so its capacity is recorded as 0
+            p = peer.Peer(env, i, cfg, rng, 0, kind=peer.FREE_RIDER, **hooks)
         else:
-            p = peer.Peer(env, i, cfg, rng, cap_of[i - n_seeds], on_leave=m.on_leave, metrics=m)
+            mean, seed_time = seeding_of[j]
+            p = peer.Peer(env, i, cfg, rng, cap_of[j], seed_time=None if math.isinf(seed_time) else seed_time,
+                          **hooks)
+            m.rec[i].update(seed_class=mean, seed_time=seed_time)
         swarm.append(p)
         out[p] = set()
         return p
 
-    overlay = random.Random(f"overlay-{seed}")     # separate stream from the peers' rngs
     if sim["arrivals"] == "flash":
         for i in range(n_seeds + n):
             make(i)
@@ -320,6 +406,32 @@ def _capacity_class(s):
     return _capacity(cap), frac
 
 
+def _seeding_class(s):
+    '''CLI seeding class MEAN:FRACTION, mean seeding time in seconds (0 = leave at once, inf = never), e.g. 300:0.17.'''
+    mean, sep, frac = s.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(f"seeding class must look like MEAN:FRACTION, got {s!r}")
+    try:
+        mean, frac = float(mean), float(frac)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number in {s!r}")
+    if not mean >= 0:                              # also rejects nan
+        raise argparse.ArgumentTypeError(f"mean seeding time must be >= 0 (or inf), got {s!r}")
+    if not 0 < frac <= 1:
+        raise argparse.ArgumentTypeError(f"fraction must be in (0, 1], got {s!r}")
+    return mean, frac
+
+
+def _non_negative_int(s):
+    try:
+        value = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer {s!r}")
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"must be at least 0, got {s!r}")
+    return value
+
+
 def _positive_int(s):
     try:
         value = int(s)
@@ -387,6 +499,12 @@ def main():
                     help="window [0, T] for --arrivals uniform")
     ap.add_argument("--arrival-tau", type=_positive_float, default=None, metavar="SECONDS",
                     help="decay time constant for --arrivals decay")
+    ap.add_argument("--seeding", type=_seeding_class, nargs="+", default=None, metavar="MEAN:FRACTION",
+                    help="seeding classes of the honest leechers: each stays an exponential time with that mean "
+                         "after completing (0 = leaves at once, inf = never). Default: they never leave. "
+                         "Free-riders always leave at once")
+    ap.add_argument("--min-neighbors", type=_non_negative_int, default=sim["min_neighbors"], metavar="N",
+                    help=f"a peer below N neighbors gets new ones from the tracker; 0 = never (default {sim['min_neighbors']})")
     a = ap.parse_args()
 
     # each staggered process needs exactly its own parameter; flags it does not use are rejected
@@ -408,11 +526,17 @@ def main():
             validate_capacity_classes(classes)
         except ValueError as e:
             ap.error(str(e))
+    seeding = a.seeding or sim["seeding"]
+    if seeding:
+        try:
+            validate_seeding_classes(seeding)
+        except ValueError as e:
+            ap.error(str(e))
 
     run_cfg = dataclasses.replace(cfg, choke_policy=a.policy, piece_policy=a.piece_policy)
     base = {**sim, **arrival, "n_expected": a.n_expected, "n_seeds": a.n_seeds, "until": a.until,
             "free_riders": a.free_riders, "seed_capacity": a.seed_capacity, "capacity_classes": classes,
-            "arrivals": a.arrivals}
+            "arrivals": a.arrivals, "seeding": seeding, "min_neighbors": a.min_neighbors}
     if classes:
         if base["seed_capacity"] is None:
             base["seed_capacity"] = sim["upload_bw"]
@@ -426,13 +550,15 @@ def main():
         run_conf = {**base, "upload_bw": capacities[0] if len(capacities) == 1 else capacities}
     seed_text = "same as leechers" if base["seed_capacity"] is None else f"{base['seed_capacity']} B/s"
     arrival_text = a.arrivals if not needed else f"{a.arrivals} ({needed}={arrival[needed]:g})"
+    seeding_text = f"seeding {format_seeding(seeding)}" if seeding else "leechers never leave"
 
     out = a.out or Path(__file__).resolve().parents[2] / "results" / datetime.now().strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     jobs = a.jobs or min(len(tasks), os.cpu_count() or 1)
     print(f"policy {a.policy}, piece policy {a.piece_policy}, {capacity_text}, seed capacity {seed_text}, "
           f"{a.n_expected} non-seed peers ({free_rider_count(a.free_riders, a.n_expected)} free-riders) "
-          f"+ {a.n_seeds} seed(s), arrivals {arrival_text}, {a.seeds} seeds, {jobs} jobs, "
+          f"+ {a.n_seeds} seed(s), arrivals {arrival_text}, {seeding_text}, min neighbors {a.min_neighbors}, "
+          f"{a.seeds} seeds, {jobs} jobs, "
           f"{cfg.n_pieces} x {cfg.piece_size // 1024} KiB pieces -> {out}")
 
     all_rows, all_series, incomplete = [], [], 0

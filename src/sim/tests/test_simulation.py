@@ -2,6 +2,7 @@ import argparse
 import csv
 import dataclasses
 import json
+import math
 import random
 import statistics
 import subprocess
@@ -267,7 +268,8 @@ def test_staggered_arrivals_full_run(monkeypatch, kind, param):
     expected = simulation.arrival_times(sim, random.Random("arrivals-0"))
     assert [p.stats.arrival_time for p in non_seed] == pytest.approx(expected)
     for p in swarm:
-        assert len(p.neighbors) <= sim["n_neighbors"] and len(out[p]) <= sim["max_initiate"]
+        # out[p] keeps every connection p ever opened (refills add more): the cap is on the open ones
+        assert len(p.neighbors) <= sim["n_neighbors"] and len(out[p] & p.neighbors) <= sim["max_initiate"]
         p.check_invariants()
         r = m.rec[p.pid]
         if r["kind"] != "seed":
@@ -394,7 +396,142 @@ def test_cli_new_options(tmp_path):
     ["--n-seeds", "0"],
     ["--n-expected", "-3"],
     ["--until", "inf"],
+    ["--seeding", "60"],                                                # no fraction
+    ["--seeding", "5:0.5", "300:0.4"],                                  # fractions do not sum to 1
+    ["--seeding", "5:0.5", "5:0.5"],                                    # same class twice
+    ["--seeding", "-1:1"],
+    ["--seeding", "nan:1"],
+    ["--min-neighbors", "-1"],
 ])
 def test_cli_rejects_invalid_options(tmp_path, args):
     res = run_cli(tmp_path, "--seeds", "1", *args, check=False)
     assert res.returncode == 2 and "error" in res.stderr
+
+
+# --- seeding after completion and neighbor refill ---
+
+def no_complete_pairs(swarm):
+    return all(not (p.is_complete() and q.is_complete()) for p in swarm if p.alive for q in p.neighbors)
+
+
+def test_seeding_times_split_and_draw():
+    sim = {**SIM, "seeding": [(0, 0.5), (math.inf, 0.25), (100, 0.25)]}
+    times = simulation.seeding_times(sim, 8, random.Random(0))
+    assert Counter(mean for mean, _ in times) == {0: 4, math.inf: 2, 100: 2}
+    for mean, t in times:
+        assert t == mean if mean in (0, math.inf) else 0 < t < math.inf
+    many = simulation.seeding_times({**SIM, "seeding": [(100, 1)]}, 20000, random.Random(1))
+    assert statistics.mean(t for _, t in many) == pytest.approx(100, rel=0.03)    # exponential with that mean
+    assert simulation.seeding_times(SIM, 3, random.Random(0)) == [(math.inf, math.inf)] * 3
+
+
+@pytest.mark.parametrize("classes", [[], [(5, 0.5), (5, 0.5)], [(5, 0.5), (60, 0.4)], [(-1, 1.0)],
+                                     [(math.nan, 1.0)], [(5, 1.5)]])
+def test_invalid_seeding_classes(classes):
+    with pytest.raises(ValueError):
+        simulation.validate_seeding_classes(classes)
+
+
+def test_leechers_never_leave_by_default():
+    rows, _ = simulation.run_one(CFG, small(n_expected=20), 0)
+    leechers = [r for r in rows if r["kind"] == "leecher"]
+    assert all(r["t_leave"] is None and r["seed_class"] == r["seed_time"] == math.inf for r in leechers)
+    assert {r["seeding"] for r in rows} == {None} and {r["min_neighbors"] for r in rows} == {SIM["min_neighbors"]}
+
+
+def test_seeding_applies_to_honest_leechers_only(monkeypatch):
+    monkeypatch.setattr(Peer, "debug", True)
+    sim = small(n_expected=40, free_riders=0.25, seeding=[(0, 0.5), (math.inf, 0.5)])
+    env, m, swarm, _ = simulation.build(CFG, sim, 0)
+    run_until_done(env, m, sim)
+    rec = m.rec
+    honest = [p for p in swarm if p.kind == "leecher"]
+    assert Counter(rec[p.pid]["seed_class"] for p in honest) == {0: 15, math.inf: 15}
+    for p in swarm:
+        r = rec[p.pid]
+        if p.kind == FREE_RIDER:                                    # unchanged: leaves right after completing
+            assert r["seed_class"] is None and r["t_leave"] == r["t_complete"] and not p.alive
+        elif p.kind == "seed":                                      # the initial seed never leaves
+            assert r["seed_class"] is None and r["t_leave"] is None and p.alive
+        elif r["seed_class"] == 0:
+            assert r["t_leave"] == r["t_complete"] and not p.alive
+        else:
+            assert r["t_leave"] is None and p.alive
+    assert all(rec[p.pid]["up_seeding"] == 0 for p in swarm if p.kind in ("seed", FREE_RIDER))
+    assert sum(rec[p.pid]["up_seeding"] for p in honest) > 0      # the peers that stayed served others
+    assert m.n_online == sum(p.alive for p in swarm)
+    assert m.n_seeds == sum(p.alive and p.is_complete() for p in swarm)
+    for piece in range(CFG.n_pieces):
+        assert m.replicas[piece] == sum(piece in p.have for p in swarm if p.alive)
+    assert no_complete_pairs(swarm)
+
+
+def test_churn_full_run_keeps_the_overlay_consistent(monkeypatch):
+    '''Staggered arrivals + departures: never a link to a peer that left, never two complete peers linked.'''
+    monkeypatch.setattr(Peer, "debug", True)
+    sim = small(n_expected=50, n_seeds=2, arrivals="poisson", arrival_rate=5, free_riders=0.1,
+                seeding=[(2, 0.8), (30, 0.2)])
+    env, m, swarm, out = simulation.build(CFG, sim, 1)
+
+    def checker():
+        while True:
+            for p in swarm:
+                if p.alive:
+                    assert all(q.alive for q in p.neighbors)
+                    assert len(p.neighbors) <= sim["n_neighbors"]
+                    assert len(out[p] & p.neighbors) <= sim["max_initiate"]
+                    p.check_invariants()
+            assert no_complete_pairs(swarm)
+            yield env.timeout(0.5)
+
+    env.process(checker())
+    run_until_done(env, m, sim)
+    assert m.n_done == sim["n_expected"]
+    assert any(m.rec[p.pid]["t_leave"] is not None for p in swarm if p.kind == "leecher")
+
+
+@pytest.mark.parametrize("min_neighbors", [0, 20])
+def test_refill_after_departures(min_neighbors):
+    sim = small(n_expected=80, min_neighbors=min_neighbors)
+    env, m, swarm, _ = simulation.build(CFG, sim, 0)
+    p = swarm[5]
+    before = len(p.neighbors)
+    leavers = sorted((q for q in p.neighbors if q.kind == "leecher"), key=lambda q: q.pid)[:before - 10]
+
+    def depart():
+        yield env.timeout(0.5)
+        for q in leavers:
+            q.leave()
+
+    env.process(depart())
+    env.run(until=0.6)
+    if min_neighbors:
+        assert len(p.neighbors) >= min_neighbors                  # refilled from the tracker
+        assert all(q.alive for q in p.neighbors)
+        lost_some = [q for q in swarm if q.alive and any(l in q.neighbors for l in leavers)]
+        assert not lost_some
+    else:
+        assert len(p.neighbors) == 10                               # no refill: the losses stay
+
+
+def test_seeding_is_deterministic_and_shared_across_policies():
+    sim = small(n_expected=30, free_riders=0.2, seeding=[(1, 0.7), (math.inf, 0.3)], arrivals="poisson",
+                arrival_rate=5)
+    setup = lambda c: [(r["peer"], r["kind"], r["seed_class"], r["seed_time"]) for r in simulation.run_one(c, sim, 0)[0]]
+    assert setup(CFG) == setup(dataclasses.replace(CFG, choke_policy="random"))
+    run = lambda: repr(simulation.run_one(CFG, sim, 2))
+    assert run() == run()
+
+
+def test_cli_seeding_and_min_neighbors(tmp_path):
+    run_cli(tmp_path, "--seeds", "1", "--n-expected", "20", "--free-riders", "0.25",
+            "--seeding", "0:0.6", "inf:0.4", "--min-neighbors", "10")
+    conf = json.loads((tmp_path / "config.json").read_text())["sim"]
+    assert conf["seeding"] == [[0, 0.6], [math.inf, 0.4]] and conf["min_neighbors"] == 10
+    peers = list(csv.DictReader(open(tmp_path / "peers.csv")))
+    assert {r["seeding"] for r in peers} == {"0:0.6 inf:0.4"} and {r["min_neighbors"] for r in peers} == {"10"}
+    honest = [r for r in peers if r["kind"] == "leecher"]
+    assert Counter(float(r["seed_class"]) for r in honest) == {0: 9, math.inf: 6}
+    assert all(r["t_leave"] == r["t_complete"] for r in honest if float(r["seed_class"]) == 0)
+    assert all(r["t_leave"] == "" for r in honest if r["seed_class"] == "inf")
+    assert all(r["t_leave"] == r["t_complete"] and r["seed_class"] == "" for r in peers if r["kind"] == FREE_RIDER)

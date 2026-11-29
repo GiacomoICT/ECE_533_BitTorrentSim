@@ -199,6 +199,46 @@ def test_seed_then_leave(monkeypatch):
     assert not seed.neighbors
 
 
+def test_complete_peers_close_their_connection(monkeypatch):
+    '''When a peer completes it drops the neighbors that are complete too, and keeps the others.'''
+    monkeypatch.setattr(Peer, "debug", True)
+    env = simpy.Environment()
+    lost = []
+    peers = [make(env, 0, seed=True, on_neighbor_lost=lost.append),
+             *[make(env, i, bw=BW * (1 + i % 3), rng_seed=3, on_neighbor_lost=lost.append) for i in range(1, 9)]]
+    connect(*peers)
+    first = {}
+
+    def checker():
+        while True:
+            for p in peers:
+                for q in p.neighbors:
+                    assert not (p.is_complete() and q.is_complete()), (p, q)
+                if p.is_complete() and p.pid not in first and p.kind == "leecher":
+                    first[p.pid] = {q.pid for q in p.neighbors}
+            yield env.timeout(0.25)
+
+    env.process(checker())
+    env.run(until=HORIZON)
+    assert all(p.stats.completion_time is not None for p in peers)
+    assert all(not p.neighbors for p in peers)                  # everyone complete: nothing left to exchange
+    assert all(p.alive for p in peers)                          # closing a connection is not leaving
+    earliest = min(peers[1:], key=lambda p: p.stats.completion_time)
+    assert first[earliest.pid] == {p.pid for p in peers[1:]} - {earliest.pid}   # kept the unfinished, dropped the seed
+    assert {p.pid for p in lost} == {p.pid for p in peers}
+
+
+def test_neighbor_lost_reported_to_the_remaining_peers():
+    env = simpy.Environment()
+    lost = []
+    s, a, b = (make(env, i, seed=(i == 0), on_neighbor_lost=lost.append) for i in range(3))
+    connect(s, a, b)
+    at(env, 1, a.leave)
+    env.run(until=1.5)
+    assert sorted(p.pid for p in lost) == [0, 2]                # the peer that left is not reported
+    assert a not in s.neighbors and a not in b.neighbors
+
+
 def regular_picks(policy, rounds=200):
     '''Rechoke repeatedly with 4 fast and 4 idle interested peers; count who gets a regular slot.'''
     cfg = Config(n_pieces=CFG.n_pieces, piece_size=CFG.piece_size, choke_policy=policy)

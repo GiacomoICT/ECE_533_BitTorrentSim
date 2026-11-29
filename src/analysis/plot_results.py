@@ -27,7 +27,8 @@ import matplotlib.pyplot as plt
 
 # run parameters that simulation.py writes in every row; older result files may lack some of them
 CONFIG_COLS = ("policy", "piece_policy", "upload_bw", "capacity_classes", "seed_capacity",
-               "free_riders", "arrivals", "arrival_param", "n_expected", "n_initial_seeds")
+               "free_riders", "arrivals", "arrival_param", "seeding", "min_neighbors",
+               "n_expected", "n_initial_seeds")
 FREE_RIDER = "freerider"                # same value as peer.FREE_RIDER; repeated so the simulator is not imported
 
 

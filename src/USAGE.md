@@ -32,13 +32,15 @@ python src/sim/simulation.py [options]
 | `--arrival-rate R` | peers/s > 0 | none | Needed by `poisson` and `constant` |
 | `--arrival-window T` | seconds > 0 | none | Needed by `uniform` |
 | `--arrival-tau T` | seconds > 0 | none | Needed by `decay` |
+| `--seeding MEAN:F [...]` | e.g. `5:0.83 300:0.17`, `0:0.8 inf:0.2` | none (honest leechers never leave) | Seeding classes of the honest leechers (see below) |
+| `--min-neighbors N` | integer ≥ 0 | `20` | A peer that falls below N neighbors gets new ones from the tracker; `0` disables refills |
 
 ## Free-riders
 
 A free-rider downloads like an honest leecher but never uploads: it never unchokes anyone,
-answers every request with "choked", and leaves the swarm as soon as it holds the whole file.
-Its `up_cap` is recorded as 0. The run waits for the free-riders too: it ends when every
-non-seed peer has completed (or at `--until`).
+answers every request with "choked", and leaves the swarm as soon as it holds the whole file
+(`--seeding` does not apply to it). Its `up_cap` is recorded as 0. The run waits for the
+free-riders too: it ends when every non-seed peer has completed (or at `--until`).
 
 ## Heterogeneous capacities
 
@@ -64,6 +66,39 @@ With a staggered process, each peer joins at its arrival time and connects to th
 at that moment (in random order, within `n_neighbors` / `max_initiate`). Completion time `ct`
 is measured from the peer's own arrival.
 
+## Leaving after completion
+
+`--seeding MEAN:FRACTION [...]` gives the **honest leechers** (free-riders excluded) a seeding
+time: how long a peer stays online as a seed after completing. The leechers are split exactly into
+the classes, the same way as `--capacity-classes` (fractions sum to 1). Each peer then draws an
+exponential seeding time with its class mean, so `MEAN` is the average, not a fixed time.
+`0` = leaves as soon as it completes, `inf` = never leaves.
+
+| Peers | After completing |
+|---|---|
+| Initial seeds | Never leave |
+| Honest leechers | Stay their seeding time (without `--seeding`: never leave) |
+| Free-riders | Leave at once, always |
+
+Examples: `--seeding 5:0.83 300:0.17` (most leave within seconds, 17% "generous" peers stay ~5 min,
+in the spirit of the measurement in which only 17% of peers stayed an hour or more after finishing),
+`--seeding 60:1` (one exponential class: the seed departure rate γ = 1/60 of Qiu & Srikant's
+fluid model), `--seeding 0:1` (everyone leaves at once). Seeding times are relative to the
+simulated download time, so pick the means against the `ct` of your runs. Departures matter
+most with staggered arrivals: with `flash`, everyone finishes at about the same time.
+
+## Neighbor refill
+
+Peers that lose neighbors get new ones, as a BitTorrent client re-announcing to the tracker:
+
+- A neighbor is lost when it leaves, or when the connection is closed because **both peers are
+  complete** (a peer that completes closes its connections to complete neighbors; two complete
+  peers are never connected, the initial seeds included).
+- At the end of that instant, every online peer left with fewer than `--min-neighbors` neighbors
+  (default 20, the usual BitTorrent threshold) connects again to the peers online, in random
+  order, within `n_neighbors` / `max_initiate`. A complete peer only connects to peers still
+  downloading. `--min-neighbors 0` disables refills (connections are still closed).
+
 ## Examples
 
 ```bash
@@ -80,12 +115,18 @@ python src/sim/simulation.py --free-riders 0.2 --policy random --out results/fr_
 python src/sim/simulation.py --capacity-classes 250e3:0.5 1e6:0.3 5e6:0.2 --seed-capacity 2e6
 python src/sim/simulation.py --arrivals poisson --arrival-rate 2 --until 7200
 python src/sim/simulation.py --arrivals decay --arrival-tau 60
+python src/sim/simulation.py --arrivals poisson --arrival-rate 2 --seeding 5:0.83 300:0.17   # churn
+python src/sim/simulation.py --arrivals poisson --arrival-rate 2 --seeding 0:1               # nobody seeds
 ```
 
 ## Output files
 
 - `peers.csv`: one row per peer per seed. Besides the run parameters it holds `kind`
-  (`seed`, `leecher`, `freerider`), `up_cap`, `t_arrival`, `ct` and the per-peer metrics.
+  (`seed`, `leecher`, `freerider`), `up_cap`, `t_arrival`, `ct` and the per-peer metrics, among them:
+  `t_leave` (departure time, empty if still online at the end), `up_seeding` (pieces uploaded
+  after completing; 0 for the initial seeds, whose uploads are all in `up`), and for honest
+  leechers `seed_class` (mean of its seeding class) and `seed_time` (its drawn seeding time;
+  `inf` = never leaves). `seed_class` and `seed_time` are empty for seeds and free-riders.
 - `series.csv`: one row per sample per seed (`entropy`, `min_rep`, `n_absent`, `n_leechers`,
   `n_seeds`). `n_leechers` counts every online peer still downloading, free-riders included.
 - `summary.csv`: one row per (`upload_bw` of the run, `kind`, `up_cap`), seeds excluded, with
@@ -94,7 +135,8 @@ python src/sim/simulation.py --arrivals decay --arrival-tau 60
 
 Every row of `peers.csv` and `series.csv` carries the run parameters `policy`, `piece_policy`,
 `upload_bw` (empty with capacity classes), `capacity_classes`, `seed_capacity`, `free_riders`,
-`arrivals`, `arrival_param`, `n_expected` and `n_initial_seeds`.
+`arrivals`, `arrival_param`, `seeding` (empty without `--seeding`), `min_neighbors`, `n_expected`
+and `n_initial_seeds`.
 
 # Plots
 

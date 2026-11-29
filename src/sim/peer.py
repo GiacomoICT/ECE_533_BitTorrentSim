@@ -53,12 +53,18 @@ class Peer:
         "freerider". A free-rider downloads like a leecher but never uploads: it never
         unchokes anyone, answers every REQUEST with CHOKED and leaves the swarm as soon
         as it holds the whole file. It still sends HAVE and INTERESTED like any peer.
+
+        When an honest peer completes, it closes its connections to the neighbors that are
+        complete too (two complete peers have nothing to exchange), then stays seed_time
+        seconds before leaving (None: it never leaves).
+        on_leave(peer) is called once the peer has left; on_neighbor_lost(peer) each time an
+        online peer loses a neighbor, because that neighbor left or the connection was closed.
     """
 
     debug = False   # if True, check_invariants() runs after every dispatcher/download step
 
     def __init__(self, env, pid, cfg, rng, upload_bw, initial_pieces=(), seed_time=None,
-                 on_leave=None, metrics=None, kind=None):
+                 on_leave=None, metrics=None, kind=None, on_neighbor_lost=None):
         self.env = env
         self.pid = pid
         self.cfg = cfg
@@ -66,6 +72,7 @@ class Peer:
         self.upload_bw = upload_bw
         self.seed_time = seed_time
         self.on_leave = on_leave
+        self.on_neighbor_lost = on_neighbor_lost
         self.metrics = metrics
 
         self.inbox = simpy.Store(env)
@@ -211,7 +218,11 @@ class Peer:
         self.stats.completion_time = self.env.now
         if not self.uploads:
             self.leave()                                # a free-rider never seeds: it leaves at once
-        elif self.seed_time is not None:
+            return
+        for n in _sorted(self.neighbors):
+            if n.is_complete():
+                self.disconnect(n)                      # complete on both sides: nothing to exchange
+        if self.seed_time is not None:
             self._procs.append(self.env.process(self._seed_then_leave()))
 
     def pick(self, candidates):
@@ -331,6 +342,13 @@ class Peer:
         for done, (_, src) in list(self.inflight.items()):
             if src is p and not done.triggered:
                 done.succeed(LEFT)
+        if self.alive and self.on_neighbor_lost is not None:
+            self.on_neighbor_lost(self)
+
+    def disconnect(self, p):
+        '''Close the connection with neighbor p on both sides.'''
+        p.remove_neighbor(self)
+        self.remove_neighbor(p)
 
     def _seed_then_leave(self):
         try:

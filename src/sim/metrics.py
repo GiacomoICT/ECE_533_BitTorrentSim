@@ -35,9 +35,12 @@ class Metrics:
         '''
             Function executed when a new peer joins the swarm
         '''
+        # t_leave: None while online. up_seeding: pieces uploaded after completing (non-seed peers).
+        # seed_class / seed_time: filled by simulation.py for honest leechers, None otherwise.
         self.rec[peer.id] = dict(self.params, peer=peer.id, kind=peer.kind, up_cap=peer.up_cap,
-                                 t_arrival=self.env.now, t_complete=None, ct=None,
-                                 up=0, down=0, from_seed=0, via_optimistic=0)
+                                 t_arrival=self.env.now, t_complete=None, ct=None, t_leave=None,
+                                 up=0, down=0, up_seeding=0, from_seed=0, via_optimistic=0,
+                                 seed_class=None, seed_time=None)
         self.piece_t[peer.id] = []      # initialize list with pieces arrival time
         self.n_online += 1
         for p in peer.have:
@@ -53,6 +56,8 @@ class Metrics:
             optimistic: True if downloader got this piece because it was in uploader’s optimistic-unchoke slot
         '''
         self.rec[up.id]["up"] += 1                  # uploader have send one more piece
+        if up.kind != "seed" and len(up.have) == self.M:
+            self.rec[up.id]["up_seeding"] += 1      # sent while seeding after its own download
         r = self.rec[down.id]                       # id of downloader
         r["down"] += 1                              # downloader have downloaded one extra piece
         r["from_seed"] += up.kind == "seed"         # +1 if piece downloaded from seed
@@ -72,7 +77,8 @@ class Metrics:
             Function called by a peer leaving the swarm.
             Remove it's count in the metrics
         '''
-        self.n_online -= 1          
+        self.rec[peer.id]["t_leave"] = self.env.now
+        self.n_online -= 1
         for p in peer.have:
             self.replicas[p] -= 1
         if len(peer.have) == self.M:
