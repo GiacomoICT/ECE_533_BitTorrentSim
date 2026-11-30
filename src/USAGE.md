@@ -23,6 +23,7 @@ python src/sim/simulation.py [options]
 | `--piece-policy P` | `rarest`, `sequential`, `random` | `rarest` | Piece selection |
 | `--n-expected N` | integer ≥ 1 | `200` | Non-seed peers joining the run (honest leechers + free-riders) |
 | `--n-seeds N` | integer ≥ 1 | `1` | Peers starting with every piece |
+| `--n-pieces N` | integer ≥ 1 | `200` | Pieces of the file, 256 KiB each: file size = N × 256 KiB (`200` = 50 MiB, `2000` = 500 MiB, `8192` = 2 GiB) |
 | `--until T` | seconds > 0 | `3600` | Time cap of each run (a run stops earlier once every non-seed peer completes) |
 | `--free-riders F` | fraction in `[0, 1]` | `0` | Fraction of the non-seed peers that are free-riders (rounded to the nearest integer, halves up) |
 | `--capacities C [C ...]` | bytes/s, e.g. `5e5 1e6` | `1000000` | Upload capacity of every honest leecher; several values run a sweep |
@@ -135,8 +136,8 @@ python src/sim/simulation.py --arrivals poisson --arrival-rate 2 --seeding 0:1  
 
 Every row of `peers.csv` and `series.csv` carries the run parameters `policy`, `piece_policy`,
 `upload_bw` (empty with capacity classes), `capacity_classes`, `seed_capacity`, `free_riders`,
-`arrivals`, `arrival_param`, `seeding` (empty without `--seeding`), `min_neighbors`, `n_expected`
-and `n_initial_seeds`.
+`arrivals`, `arrival_param`, `seeding` (empty without `--seeding`), `min_neighbors`, `n_expected`,
+`n_initial_seeds` and `n_pieces`.
 
 # Plots
 
@@ -168,3 +169,39 @@ python src/sim/simulation.py --seeds 10 --free-riders 0.2 --policy tft --out res
 python src/sim/simulation.py --seeds 10 --free-riders 0.2 --policy random --out results/fr_random
 python src/analysis/plot_results.py results/fr_tft results/fr_random --out results/fig_freeriders
 ```
+
+# The project experiments
+
+```bash
+python src/run_experiments.py                      # every experiment
+python src/run_experiments.py 1 4 5                # only experiments 1, 4 and 5 ([1 4 5] and 1,4,5 work too)
+python src/run_experiments.py free_riders departures   # experiments 4 and 7, by name
+python src/run_experiments.py --list               # experiments, their runs, and which runs are done
+python src/run_experiments.py 6 --dry-run          # print the commands only
+python src/run_experiments.py 3 --plots-only       # figures from the runs already done
+python src/run_experiments.py 4 --rerun --max-procs 5
+```
+
+| # | Name | Runs compared (the first of 2, 5, 7 is the reference) |
+|---|---|---|
+| 1 | `baseline` | random peer + random piece selection |
+| 2 | `tit_for_tat` | baseline vs tit-for-tat (random pieces): free riders with and without TFT |
+| 3 | `piece_selection` | tit-for-tat with random, rarest-first, sequential pieces |
+| 4 | `free_riders` | 0%, 10%, 25%, 50% free riders |
+| 5 | `flash_crowd` | Poisson arrivals vs all peers at t=0 |
+| 6 | `file_size` | 50 MiB, 500 MiB, 2 GiB (2 GiB: 2 seeds) |
+| 7 | `departures` | paper-base seeding vs leaving at once |
+
+Unless the table says otherwise: tit-for-tat, rarest-first, 500 peers of which 25% free riders,
+1 seed at 1e6 B/s, leecher capacities `250e3:0.55 500e3:0.3 1e6:0.15`, Poisson arrivals at 0.5/s,
+seeding `5:0.83 300:0.17`, 500 MiB (2000 pieces), 5 seeds, `--until 300000`.
+
+`src/run_experiments.py` holds this plan: the parameters shared by every run (`COMMON`), one entry
+per configuration (`RUNS`) and the runs each experiment compares (`EXPERIMENTS`). An experiment
+includes the reference runs its figures need, and a run shared by several experiments is simulated
+once. Each run is one `simulation.py` call written to `results/experiments/<run>/`, with `sim.log`
+(the simulator's output) and `command.txt` (written only when the run succeeds). A run whose
+`command.txt` matches the current parameters is skipped, so the script can be stopped and restarted.
+Several runs go at once, up to `--max-procs` simulation processes (default: CPU count - 2), longest
+first. Experiment N's figures are written as `results/experiments/figures/N_<name>_completion_cdf.png`,
+`N_<name>_availability.png` and, with free-riders, `N_<name>_freerider_ratio.png`.

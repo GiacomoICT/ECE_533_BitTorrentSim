@@ -351,6 +351,7 @@ def test_run_parameters_in_both_csv_files():
     rows, series = simulation.run_one(CFG, small(n_expected=10, n_seeds=2), 0)
     assert {r["n_initial_seeds"] for r in rows} == {s["n_initial_seeds"] for s in series} == {2}
     assert {r["n_expected"] for r in rows} == {s["n_expected"] for s in series} == {10}
+    assert {r["n_pieces"] for r in rows} == {s["n_pieces"] for s in series} == {CFG.n_pieces}
     assert series[-1]["n_seeds"] == 12                              # seeds online at the end: 2 + 10 completed
 
 
@@ -363,6 +364,14 @@ def run_cli(tmp_path, *args, check=True):
             f"sys.argv = ['simulation.py', '--jobs', '1', '--out', {str(tmp_path)!r}, *{list(args)!r}];"
             "s.main()")
     return subprocess.run([sys.executable, "-c", code], cwd=script.parent, check=check, capture_output=True, text=True)
+
+
+def test_cli_n_pieces(tmp_path):
+    run_cli(tmp_path, "--seeds", "1", "--n-expected", "5", "--n-pieces", "7")
+    assert json.loads((tmp_path / "config.json").read_text())["cfg"]["n_pieces"] == 7
+    peers = list(csv.DictReader(open(tmp_path / "peers.csv")))
+    assert {r["n_pieces"] for r in peers} == {"7"}
+    assert all(r["down"] == "7" for r in peers if r["kind"] == "leecher")
 
 
 def test_cli_new_options(tmp_path):
@@ -395,6 +404,7 @@ def test_cli_new_options(tmp_path):
     ["--free-riders", "1.5"],
     ["--n-seeds", "0"],
     ["--n-expected", "-3"],
+    ["--n-pieces", "0"],
     ["--until", "inf"],
     ["--seeding", "60"],                                                # no fraction
     ["--seeding", "5:0.5", "300:0.4"],                                  # fractions do not sum to 1

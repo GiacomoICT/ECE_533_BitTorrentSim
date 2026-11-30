@@ -45,6 +45,24 @@ def _sorted(peers):
     return sorted(peers, key=lambda p: p.pid)
 
 
+def _bits(pieces):
+    '''Bitfield (int) of a collection of piece indices: bit i is set iff piece i is in it.'''
+    b = 0
+    for piece in pieces:
+        b |= 1 << piece
+    return b
+
+
+def _pieces(bits):
+    '''Piece indices of a bitfield, in increasing order.'''
+    s = bin(bits)[:1:-1]                    # binary digits, least significant first: s[i] is bit i
+    out, i = [], s.find("1")
+    while i != -1:
+        out.append(i)
+        i = s.find("1", i + 1)
+    return out
+
+
 class Peer:
 
     """
@@ -77,9 +95,12 @@ class Peer:
 
         self.inbox = simpy.Store(env)
         self.have = set(initial_pieces)
+        self.have_bits = _bits(self.have)   # same pieces as have, as a bitfield; always update both
         self.requested = set()
         self.inflight = {}                  # done -> (piece, uploader)
         self.neighbors = set()
+        # neighbor -> bitfield (int) of the pieces it holds. An int instead of a set: a peer keeps one
+        # per neighbor, and sets of thousands of pieces made this most of the memory of a run
         self.neighbor_has = {}
         self.availability = Counter()
         self.unchoked_by = set()
@@ -157,8 +178,9 @@ class Peer:
                     case MsgKind.CHOKE:
                         self.unchoked_by.discard(src)               # no wake: a choke never creates work
                     case MsgKind.HAVE:
-                        if msg.piece not in self.neighbor_has[src]:
-                            self.neighbor_has[src].add(msg.piece)
+                        bit = 1 << msg.piece
+                        if not self.neighbor_has[src] & bit:
+                            self.neighbor_has[src] |= bit
                             self.availability[msg.piece] += 1
                         self._update_interest(src)
                         self.wake()
@@ -204,6 +226,7 @@ class Peer:
 
     def _on_piece(self, piece, src):
         self.have.add(piece)
+        self.have_bits |= 1 << piece
         self.stats.piece_log.append((self.env.now, piece, src.pid))
         if self.metrics is not None:
             self.metrics.on_piece(self, piece)  # peer has a new seed
@@ -235,7 +258,9 @@ class Peer:
         draw = {}                       # one draw per piece, so widely held pieces aren't favored
         best = None
         for peer in _sorted(candidates):
-            for piece in sorted(self.neighbor_has[peer] - self.have - self.requested):
+            for piece in _pieces(self.neighbor_has[peer] & ~self.have_bits):     # increasing order
+                if piece in self.requested:
+                    continue
                 if policy == "rarest":
                     rank = self.availability[piece]
                 elif policy == "sequential":
@@ -250,7 +275,7 @@ class Peer:
         return None if best is None else (best[1], best[2])
 
     def _update_interest(self, p):
-        wants = not (self.neighbor_has[p] <= self.have)
+        wants = bool(self.neighbor_has[p] & ~self.have_bits)        # p holds a piece self lacks
         if wants and p not in self.interested_in:
             self.interested_in.add(p)
             self.send(p, MsgKind.INTERESTED)
@@ -323,15 +348,15 @@ class Peer:
         if p in self.neighbors:
             return
         self.neighbors.add(p)
-        self.neighbor_has[p] = set(p.have)              # bitfield exchange as an instant snapshot
-        self.availability.update(self.neighbor_has[p])
+        self.neighbor_has[p] = p.have_bits              # bitfield exchange as an instant snapshot (ints are immutable)
+        self.availability.update(_pieces(p.have_bits))
         self._update_interest(p)
 
     def remove_neighbor(self, p):
         if p not in self.neighbors:
             return
         self.neighbors.discard(p)
-        self.availability.subtract(self.neighbor_has.pop(p))
+        self.availability.subtract(_pieces(self.neighbor_has.pop(p)))
         for s in (self.unchoked_by, self.unchoked, self.interested_in, self.interested_peers):
             s.discard(p)
         if self.optimistic is p:
@@ -378,6 +403,7 @@ class Peer:
         assert self.requested.isdisjoint(self.have)
         uploaders = [src for _, src in self.inflight.values()]
         assert len(uploaders) == len(set(uploaders))
+        assert self.have_bits == _bits(self.have)
         assert set(self.neighbor_has) == self.neighbors
         for piece in range(self.cfg.n_pieces):
-            assert self.availability[piece] == sum(piece in s for s in self.neighbor_has.values())
+            assert self.availability[piece] == sum(b >> piece & 1 for b in self.neighbor_has.values())

@@ -285,7 +285,7 @@ def build(cfg, sim, seed):
                                 "seeding": format_seeding(seeding) if seeding else None,
                                 "min_neighbors": sim["min_neighbors"],
                                 # not "n_seeds": series.csv already has that column (seeds online)
-                                "n_expected": n, "n_initial_seeds": n_seeds})
+                                "n_expected": n, "n_initial_seeds": n_seeds, "n_pieces": cfg.n_pieces})
     swarm, out = [], {}
     overlay = random.Random(f"overlay-{seed}")     # separate stream from the peers' rngs
     tracker = Tracker(env, swarm, overlay, out, sim)
@@ -479,6 +479,9 @@ def main():
                     help=f"non-seed peers joining the run, free-riders included (default {sim['n_expected']})")
     ap.add_argument("--n-seeds", type=_positive_int, default=sim["n_seeds"],
                     help=f"peers starting with every piece (default {sim['n_seeds']})")
+    ap.add_argument("--n-pieces", type=_positive_int, default=cfg.n_pieces,
+                    help=f"pieces of the file, each {cfg.piece_size // 1024} KiB "
+                         f"(default {cfg.n_pieces} = {cfg.n_pieces * cfg.piece_size / 2**20:g} MiB)")
     ap.add_argument("--until", type=_positive_float, default=sim["until"],
                     help=f"time cap of each run in seconds (default {sim['until']})")
     ap.add_argument("--free-riders", type=_fraction, default=sim["free_riders"], metavar="FRACTION",
@@ -533,7 +536,7 @@ def main():
         except ValueError as e:
             ap.error(str(e))
 
-    run_cfg = dataclasses.replace(cfg, choke_policy=a.policy, piece_policy=a.piece_policy)
+    run_cfg = dataclasses.replace(cfg, choke_policy=a.policy, piece_policy=a.piece_policy, n_pieces=a.n_pieces)
     base = {**sim, **arrival, "n_expected": a.n_expected, "n_seeds": a.n_seeds, "until": a.until,
             "free_riders": a.free_riders, "seed_capacity": a.seed_capacity, "capacity_classes": classes,
             "arrivals": a.arrivals, "seeding": seeding, "min_neighbors": a.min_neighbors}
@@ -559,7 +562,7 @@ def main():
           f"{a.n_expected} non-seed peers ({free_rider_count(a.free_riders, a.n_expected)} free-riders) "
           f"+ {a.n_seeds} seed(s), arrivals {arrival_text}, {seeding_text}, min neighbors {a.min_neighbors}, "
           f"{a.seeds} seeds, {jobs} jobs, "
-          f"{cfg.n_pieces} x {cfg.piece_size // 1024} KiB pieces -> {out}")
+          f"{run_cfg.n_pieces} x {run_cfg.piece_size // 1024} KiB pieces -> {out}")
 
     all_rows, all_series, incomplete = [], [], 0
     with ProcessPoolExecutor(max_workers=jobs) as ex:

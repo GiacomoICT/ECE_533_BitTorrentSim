@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from metrics import Metrics
 from msg import MsgKind, CHOKED
-from peer import Config, Peer, FREE_RIDER
+from peer import Config, Peer, FREE_RIDER, _bits, _pieces
 
 BW = 5 * 16 * 1024        # 16 KiB/s per slot -> one 16 KiB block per second
 CFG = Config(n_pieces=10, piece_size=64 * 1024)
@@ -285,6 +285,28 @@ def picker(policy, holdings):
     return l, others
 
 
+@pytest.mark.parametrize("pieces", [set(), {0}, {5}, {0, 3, 63, 64, 1000}, set(range(0, 8192, 7))])
+def test_bitfield_round_trip(pieces):
+    assert _pieces(_bits(pieces)) == sorted(pieces)
+
+
+def test_neighbor_bitfields_follow_have_messages():
+    env = simpy.Environment()
+    a, b = Peer(env, 0, CFG, random.Random(0), BW, {1, 4}), Peer(env, 1, CFG, random.Random(1), BW)
+    connect(a, b)
+    assert b.neighbor_has[a] == _bits({1, 4}) and b.availability[1] == b.availability[4] == 1
+    env.run(until=HORIZON)                      # b downloads both pieces from a and announces them
+    assert a.neighbor_has[b] == _bits({1, 4}) == b.have_bits
+    b.disconnect(a)
+    assert sum(a.availability.values()) == 0
+
+
+def own(p, piece):
+    '''Give p a piece directly (have and its bitfield), without the messages of a real download.'''
+    p.have.add(piece)
+    p.have_bits |= 1 << piece
+
+
 def test_rarest_picks_fewest_copies():
     l, others = picker("rarest", [{0, 1}, {0}])
     assert l.pick(set(others)) == (1, others[0])
@@ -293,7 +315,7 @@ def test_rarest_picks_fewest_copies():
 def test_sequential_picks_lowest_needed_index():
     l, others = picker("sequential", [{0, 1, 2, 3}, {0, 3}])
     assert l.pick(set(others))[0] == 0
-    l.have.add(0)
+    own(l, 0)
     l.requested.add(1)
     assert l.pick(set(others)) == (2, others[0])
 
@@ -307,7 +329,7 @@ def test_random_is_uniform_over_pieces():
 @pytest.mark.parametrize("policy", ["rarest", "sequential", "random"])
 def test_pick_returns_none_without_useful_pieces(policy):
     l, others = picker(policy, [{0}])
-    l.have.add(0)
+    own(l, 0)
     assert l.pick(set(others)) is None
 
 
