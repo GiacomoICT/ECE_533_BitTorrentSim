@@ -1,10 +1,17 @@
 """
     Runs the experiments of the project (all, or the ones chosen), then plots their comparisons.
 
-    Experiments (numbers as in the project plan; the names work too):
-        1 baseline         4 free_riders      7 departures
-        2 tit_for_tat      5 flash_crowd
-        3 piece_selection  6 file_size
+    Experiments, in two packets (numbers, names and packet names all work on the command line):
+        ablation   - the baseline (random peer and piece selection, no free riders) and one choice at a time:
+            1 baseline              the baseline alone
+            2 baseline_free_riders  baseline vs baseline + 25% free riders
+            3 piece_selection       baseline vs rarest-first vs sequential pieces (no free riders)
+            4 peer_selection        baseline + 25% free riders vs tit-for-tat + 25% free riders
+        conditions - the standard swarm (tit-for-tat, rarest-first, 25% free riders) under harder conditions:
+            5 flash_crowd           Poisson arrivals vs all peers at t=0
+            6 file_size             50 MiB vs 500 MiB vs 2 GiB
+            7 free_riders           0% vs 10% vs 25% vs 50% free riders
+            8 departures            calibrated seeding vs leechers leaving at once
 
     An experiment is the set of runs its figures compare, references included: e.g. 5 (flash crowd)
     also needs the same swarm with Poisson arrivals. Each run is one configuration simulated for
@@ -16,10 +23,12 @@
 
     A run whose directory already holds the results of the same command is skipped, so the script
     can be stopped and started again: it only runs what is missing. A run shared by several
-    experiments (e.g. "Tit-for-tat" and "Piece selection / random") is simulated once.
+    experiments (e.g. the standard swarm, in every "conditions" experiment) is simulated once.
 
     Usage (from the project root, with the project venv):
         python src/run_experiments.py                       # every experiment
+        python src/run_experiments.py ablation              # packet 1: experiments 1-4
+        python src/run_experiments.py conditions            # packet 2: experiments 5-8
         python src/run_experiments.py 1 4 5                 # experiments 1, 4 and 5 ([1 4 5] and 1,4,5 work too)
         python src/run_experiments.py free_riders flash_crowd
         python src/run_experiments.py --list                # experiments, their runs, and which runs are done
@@ -47,8 +56,14 @@ COMMON = {
     "--capacity-classes": ["250e3:0.55", "500e3:0.3", "1e6:0.15"],
     "--seed-capacity": "1e6",                               # bytes/s
     "--arrivals": "poisson",
-    "--arrival-rate": "0.5",                                # peers/s
-    "--seeding": ["5:0.83", "300:0.17"],                    # "paper base" departures
+    "--arrival-rate": "0.1",                                # peers/s: the 500 peers arrive over ~5000 s, about
+                                                            # 3x a 500 MiB download, so the swarm reaches a steady state
+    # Seeding time after completing, calibrated on the 500 MiB file and then kept in seconds for every file
+    # size. Measurement (Pouwelse et al., cited by Bharambe et al.): 17% of peers stay >= 1 h after finishing,
+    # ~3.1% >= 10 h, with a 240 kbps average download (a 500 MiB download: ~4.9 h). Here 500 MiB takes
+    # ~1500 s, ~12x less, so the times are divided by 12: 17% stay >= 300 s and 3.1% >= 3000 s. 20.34% with
+    # mean 1500 s plus 0.34% that never leave give exactly those two points; the rest leave within seconds.
+    "--seeding": ["5:0.7932", "1500:0.2034", "inf:0.0034"],
     "--n-pieces": "2000",                                   # 2000 x 256 KiB = 500 MiB
     "--until": "300000",                                    # s, effectively no cap: a run stops once every
                                                             # peer is done, and slow free-riders can take
@@ -58,54 +73,72 @@ COMMON = {
 # run name (= directory name: <peer selection>_<piece selection>_fr<% free riders>[_<what else differs>])
 #   -> (description, overrides of COMMON)
 RUNS = {
-    "random_random_fr25":       ("Baseline: random peer selection, random pieces",
+    # ablation: the baseline and one choice at a time
+    "random_random_fr0":        ("Baseline: random peer selection, random pieces, no free riders",
+                                 {"--policy": "random", "--piece-policy": "random", "--free-riders": "0"}),
+    "random_random_fr25":       ("Baseline + 25% free riders (also the reference of peer selection)",
                                  {"--policy": "random", "--piece-policy": "random"}),
-    "tft_random_fr25":          ("Tit-for-tat, random pieces (also Piece selection / random)",
+    "random_rarest_fr0":        ("Piece selection: rarest first (random peers, no free riders)",
+                                 {"--policy": "random", "--free-riders": "0"}),
+    "random_sequential_fr0":    ("Piece selection: sequential (random peers, no free riders)",
+                                 {"--policy": "random", "--piece-policy": "sequential", "--free-riders": "0"}),
+    "tft_random_fr25":          ("Peer selection: tit-for-tat (random pieces, 25% free riders)",
                                  {"--piece-policy": "random"}),
-    "tft_rarest_fr25":          ("Piece selection / rarest first (also Free riders 25%, and the reference "
-                                 "of flash crowd, file size and departures)", {}),
-    "tft_sequential_fr25":      ("Piece selection / sequential", {"--piece-policy": "sequential"}),
-    "tft_rarest_fr0":           ("Free riders 0%", {"--free-riders": "0"}),
-    "tft_rarest_fr10":          ("Free riders 10%", {"--free-riders": "0.1"}),
-    "tft_rarest_fr50":          ("Free riders 50%", {"--free-riders": "0.5"}),
+    # conditions: the standard swarm (COMMON) and one harder condition at a time
+    "tft_rarest_fr25":          ("Standard swarm: tit-for-tat, rarest first, 25% free riders (the reference "
+                                 "of every condition)", {"--seeds": "10"}),
     "tft_rarest_fr25_flash":    ("Flash crowd: all 500 peers at t=0",
                                  {"--arrivals": "flash", "--arrival-rate": None}),
     "tft_rarest_fr25_50MiB":    ("File size 50 MiB (200 pieces)", {"--n-pieces": "200"}),
-    "tft_rarest_fr25_2GiB":     ("File size 2 GiB (8192 pieces), 2 seeds", {"--n-pieces": "8192", "--seeds": "2"}),
+    "tft_rarest_fr25_2GiB":     ("File size 2 GiB (8192 pieces)", {"--n-pieces": "8192"}),
+    "tft_rarest_fr0":           ("Free riders 0%", {"--free-riders": "0"}),
+    "tft_rarest_fr10":          ("Free riders 10%", {"--free-riders": "0.1"}),
+    "tft_rarest_fr50":          ("Free riders 50%", {"--free-riders": "0.5"}),
     "tft_rarest_fr25_depart0s": ("Worst-case departures: leechers leave as soon as they finish",
-                                 {"--seeding": ["0:1"]}),
+                                 {"--seeding": ["0:1"], "--seeds": "10"}),
 }
 
 # experiment number -> (name, runs its figures compare). plot_results.py labels each curve with the
-# parameters that differ between the runs. The first run of 2, 5 and 7 is the reference they are
-# compared with.
+# parameters that differ between the runs. The first run of each comparison is its reference.
 EXPERIMENTS = {
-    1: ("baseline",        ["random_random_fr25"]),
-    2: ("tit_for_tat",     ["random_random_fr25", "tft_random_fr25"]),    # free riders with/without TFT
-    3: ("piece_selection", ["tft_random_fr25", "tft_rarest_fr25", "tft_sequential_fr25"]),
-    4: ("free_riders",     ["tft_rarest_fr0", "tft_rarest_fr10", "tft_rarest_fr25", "tft_rarest_fr50"]),
-    5: ("flash_crowd",     ["tft_rarest_fr25", "tft_rarest_fr25_flash"]),
-    6: ("file_size",       ["tft_rarest_fr25_50MiB", "tft_rarest_fr25", "tft_rarest_fr25_2GiB"]),
-    7: ("departures",      ["tft_rarest_fr25", "tft_rarest_fr25_depart0s"]),
+    1: ("baseline",             ["random_random_fr0"]),
+    2: ("baseline_free_riders", ["random_random_fr0", "random_random_fr25"]),
+    3: ("piece_selection",      ["random_random_fr0", "random_rarest_fr0", "random_sequential_fr0"]),
+    4: ("peer_selection",       ["random_random_fr25", "tft_random_fr25"]),
+    5: ("flash_crowd",          ["tft_rarest_fr25", "tft_rarest_fr25_flash"]),
+    6: ("file_size",            ["tft_rarest_fr25_50MiB", "tft_rarest_fr25", "tft_rarest_fr25_2GiB"]),
+    7: ("free_riders",          ["tft_rarest_fr0", "tft_rarest_fr10", "tft_rarest_fr25", "tft_rarest_fr50"]),
+    8: ("departures",           ["tft_rarest_fr25", "tft_rarest_fr25_depart0s"]),
 }
-FIGURE_FILES = ("completion_cdf.png", "availability.png", "freerider_ratio.png")
+
+# packet name -> (description, its experiments)
+PACKETS = {
+    "ablation":   ("baseline (random peers and pieces, no free riders) and one choice at a time", [1, 2, 3, 4]),
+    "conditions": ("standard swarm (tit-for-tat, rarest first, 25% free riders) under harder conditions",
+                   [5, 6, 7, 8]),
+}
+FIGURE_FILES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png")
 
 
 def select_experiments(tokens):
     '''
         Experiment numbers chosen on the command line, in increasing order (all of them if none).
-        Accepts numbers or names, separated by spaces or commas, with or without brackets:
-        "1 4 5", "[1 4 5]", "1,4,5", "free_riders flash-crowd". Raises ValueError on an unknown one.
+        Accepts numbers, experiment names or packet names, separated by spaces or commas, with or
+        without brackets: "1 4 5", "[1 4 5]", "1,4,5", "free_riders flash-crowd", "ablation".
+        Raises ValueError on an unknown one.
     '''
     by_name = {name: n for n, (name, _) in EXPERIMENTS.items()}
     chosen = set()
     for token in tokens:
         for part in token.replace("[", " ").replace("]", " ").replace(",", " ").split():
             key = part.lower().replace("-", "_")
+            if key in PACKETS:
+                chosen.update(PACKETS[key][1])
+                continue
             n = int(key) if key.isdigit() else by_name.get(key)
             if n not in EXPERIMENTS:
-                raise ValueError(f"unknown experiment {part!r}: use 1-{len(EXPERIMENTS)} or a name "
-                                 f"({', '.join(by_name)})")
+                raise ValueError(f"unknown experiment {part!r}: use 1-{len(EXPERIMENTS)}, a name "
+                                 f"({', '.join(by_name)}) or a packet ({', '.join(PACKETS)})")
             chosen.add(n)
     return sorted(chosen) or list(EXPERIMENTS)
 
@@ -143,9 +176,10 @@ def is_done(name, out_dir):
 
 
 def cost(name):
-    '''Rough relative cost of a run, so the longest ones start first.'''
+    '''Rough relative duration of a run, so the longest ones start first. Its seeds run in parallel, so the
+       file size sets the duration; more seeds only break ties.'''
     opts = options(name)
-    return int(opts["--n-pieces"]) * int(opts["--seeds"])
+    return int(opts["--n-pieces"]), int(opts["--seeds"])
 
 
 def run_simulations(names, out_dir, max_procs, dry_run):
@@ -236,10 +270,11 @@ def plot(fig_set, runs, out_dir, dry_run):
 def main():
     ap = argparse.ArgumentParser(
         description="Run the experiments of the project and plot their comparisons.",
-        epilog="experiments: " + ", ".join(f"{n} {name}" for n, (name, _) in EXPERIMENTS.items()))
+        epilog="experiments: " + ", ".join(f"{n} {name}" for n, (name, _) in EXPERIMENTS.items())
+               + "; packets: " + ", ".join(f"{p} ({'-'.join(map(str, (e[0], e[-1])))})" for p, (_, e) in PACKETS.items()))
     ap.add_argument("experiments", nargs="*", metavar="EXPERIMENT",
-                    help=f"experiments to run, by number (1-{len(EXPERIMENTS)}) or name, e.g. 1 4 5, "
-                         "[1 4 5] or 1,4,5 (default: all)")
+                    help=f"experiments to run, by number (1-{len(EXPERIMENTS)}), name or packet "
+                         f"({', '.join(PACKETS)}), e.g. 1 4 5, [1 4 5], 1,4,5 or ablation (default: all)")
     ap.add_argument("--out", type=Path, default=ROOT / "results" / "experiments",
                     help="base output directory (default results/experiments)")
     ap.add_argument("--rerun", action="store_true",
@@ -257,11 +292,15 @@ def main():
         ap.error(str(e))
 
     if a.list:
-        for n in experiments:
-            name, runs = EXPERIMENTS[n]
-            print(f"{n} {name}")
-            for r in runs:
-                print(f"    {r:26s} {'done' if is_done(r, a.out) else '    '}  {RUNS[r][0]}")
+        for packet, (about, members) in PACKETS.items():
+            shown = [n for n in members if n in experiments]
+            if shown:
+                print(f"[{packet}] {about}")
+            for n in shown:
+                name, runs = EXPERIMENTS[n]
+                print(f"  {n} {name}")
+                for r in runs:
+                    print(f"      {r:26s} {'done' if is_done(r, a.out) else '    '}  {RUNS[r][0]}")
         return
 
     names = list(dict.fromkeys(r for n in experiments for r in EXPERIMENTS[n][1]))   # each run once

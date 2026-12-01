@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import simulation
 from peer import Peer, FREE_RIDER
 
-CFG = dataclasses.replace(simulation.cfg, n_pieces=10)      # small file: tests stay fast
+CFG = dataclasses.replace(simulation.cfg, n_pieces=10, keep_piece_log=True)    # small file: tests stay fast;
+                                                                                # the log lets them check transfers
 SIM = simulation.sim
 
 
@@ -68,7 +69,7 @@ def test_overlay_initiate_cap_binds():
 
 
 def test_full_run():
-    rows, series = simulation.run_one(CFG, SIM, 0)
+    rows, series, _ = simulation.run_one(CFG, SIM, 0)
     leechers = [r for r in rows if r["kind"] == "leecher"]
     seeds = [r for r in rows if r["kind"] == "seed"]
     assert len(leechers) == SIM["n_expected"] and len(seeds) == SIM["n_seeds"]
@@ -85,7 +86,7 @@ def test_full_run():
 
 
 def test_run_stops_at_horizon():
-    rows, series = simulation.run_one(CFG, {**SIM, "until": 3}, 0)
+    rows, series, _ = simulation.run_one(CFG, {**SIM, "until": 3}, 0)
     assert all(r["ct"] is None for r in rows if r["kind"] == "leecher")
     assert series[-1]["t"] == 3
 
@@ -135,7 +136,7 @@ def test_determinism():
 def test_random_policy_full_run(monkeypatch):
     monkeypatch.setattr(Peer, "debug", True)
     cfg = dataclasses.replace(CFG, choke_policy="random")
-    rows, series = simulation.run_one(cfg, small(), 0)
+    rows, series, _ = simulation.run_one(cfg, small(), 0)
     assert all(r["ct"] is not None for r in rows if r["kind"] == "leecher")
     assert {r["policy"] for r in rows} == {s["policy"] for s in series} == {"random"}
 
@@ -144,7 +145,7 @@ def test_random_policy_full_run(monkeypatch):
 def test_piece_policy_full_run(monkeypatch, policy):
     monkeypatch.setattr(Peer, "debug", True)
     cfg = dataclasses.replace(CFG, piece_policy=policy)
-    rows, series = simulation.run_one(cfg, small(), 0)
+    rows, series, _ = simulation.run_one(cfg, small(), 0)
     assert all(r["ct"] is not None and r["down"] == cfg.n_pieces for r in rows if r["kind"] == "leecher")
     assert {r["piece_policy"] for r in rows} == {s["piece_policy"] for s in series} == {policy}
 
@@ -232,6 +233,8 @@ def test_cli_writes_outputs(tmp_path):
     assert len(peers) == 2 * 21 and {r["seed"] for r in peers} == {"0", "1"}
     assert {r["seed"] for r in series} == {"0", "1"}
     assert conf["seeds"] == [0, 1] and conf["cfg"]["n_pieces"] == 10
+    pieces = list(csv.DictReader(open(tmp_path / "pieces.csv")))
+    assert {r["seed"] for r in pieces} == {"0", "1"} and conf["sim"]["piece_dt"] == simulation.sim["piece_dt"]
 
 
 # --- staggered arrivals ---
@@ -348,7 +351,7 @@ def test_policies_share_free_riders_capacities_and_arrivals(change):
 
 
 def test_run_parameters_in_both_csv_files():
-    rows, series = simulation.run_one(CFG, small(n_expected=10, n_seeds=2), 0)
+    rows, series, _ = simulation.run_one(CFG, small(n_expected=10, n_seeds=2), 0)
     assert {r["n_initial_seeds"] for r in rows} == {s["n_initial_seeds"] for s in series} == {2}
     assert {r["n_expected"] for r in rows} == {s["n_expected"] for s in series} == {10}
     assert {r["n_pieces"] for r in rows} == {s["n_pieces"] for s in series} == {CFG.n_pieces}
@@ -443,7 +446,7 @@ def test_invalid_seeding_classes(classes):
 
 
 def test_leechers_never_leave_by_default():
-    rows, _ = simulation.run_one(CFG, small(n_expected=20), 0)
+    rows, _, _ = simulation.run_one(CFG, small(n_expected=20), 0)
     leechers = [r for r in rows if r["kind"] == "leecher"]
     assert all(r["t_leave"] is None and r["seed_class"] == r["seed_time"] == math.inf for r in leechers)
     assert {r["seeding"] for r in rows} == {None} and {r["min_neighbors"] for r in rows} == {SIM["min_neighbors"]}
@@ -545,3 +548,46 @@ def test_cli_seeding_and_min_neighbors(tmp_path):
     assert all(r["t_leave"] == r["t_complete"] for r in honest if float(r["seed_class"]) == 0)
     assert all(r["t_leave"] == "" for r in honest if r["seed_class"] == "inf")
     assert all(r["t_leave"] == r["t_complete"] and r["seed_class"] == "" for r in peers if r["kind"] == FREE_RIDER)
+
+
+# --- per-piece snapshots (pieces.csv) ---
+
+def test_piece_snapshots_match_the_peers():
+    '''Each snapshot counts, per piece, the honest leechers and free-riders online and still downloading.'''
+    sim = small(n_expected=40, free_riders=0.3, seeding=[(1, 0.6), (math.inf, 0.4)], arrivals="poisson",
+                arrival_rate=8)
+    env, m, swarm, _ = simulation.build(CFG, sim, 2)
+    checked = 0
+    while not m.all_done.triggered:
+        env.run(until=env.now + 0.5)
+        m.sample_pieces()
+        snap = m.pieces[-1]
+        online = [p for p in swarm if p.alive]
+        downloading = [p for p in online if not p.is_complete()]
+        honest = [p for p in downloading if p.kind != FREE_RIDER]
+        free = [p for p in downloading if p.kind == FREE_RIDER]
+        assert snap["n_seeds"] == len(online) - len(downloading)
+        assert (snap["n_honest"], snap["n_freeriders"]) == (len(honest), len(free))
+        counts = lambda peers: [sum(i in p.have for p in peers) for i in range(CFG.n_pieces)]
+        assert [int(c) for c in snap["honest"].split()] == counts(honest)
+        assert [int(c) for c in snap["freerider"].split()] == counts(free)
+        checked += bool(honest and free)
+    assert checked >= 3                                     # both kinds were downloading in several snapshots
+
+
+def test_piece_snapshots_every_piece_dt():
+    _, _, pieces = simulation.run_one(CFG, small(piece_dt=0.5), 0)
+    assert [p["t"] for p in pieces] == [k * 0.5 for k in range(len(pieces))] and len(pieces) > 2
+    assert all(len(p["honest"].split()) == len(p["freerider"].split()) == CFG.n_pieces for p in pieces)
+    _, _, none = simulation.run_one(CFG, small(piece_dt=0), 0)
+    assert none == []
+
+
+def test_piece_log_is_off_in_runs_and_changes_nothing():
+    '''The simulation does not keep the per-peer receive log (memory); turning it on changes no result.'''
+    assert simulation.cfg.keep_piece_log is False
+    sim = small(n_expected=30, free_riders=0.2, seeding=[(1, 0.5), (math.inf, 0.5)], arrivals="poisson",
+                arrival_rate=5, piece_dt=0.5)
+    on = simulation.run_one(CFG, sim, 1)
+    off = simulation.run_one(dataclasses.replace(CFG, keep_piece_log=False), sim, 1)
+    assert repr(on) == repr(off)                                # repr: entropy can be nan, and nan != nan

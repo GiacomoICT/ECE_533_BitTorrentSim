@@ -35,6 +35,7 @@ python src/sim/simulation.py [options]
 | `--arrival-tau T` | seconds > 0 | none | Needed by `decay` |
 | `--seeding MEAN:F [...]` | e.g. `5:0.83 300:0.17`, `0:0.8 inf:0.2` | none (honest leechers never leave) | Seeding classes of the honest leechers (see below) |
 | `--min-neighbors N` | integer ≥ 0 | `20` | A peer that falls below N neighbors gets new ones from the tracker; `0` disables refills |
+| `--piece-dt T` | seconds ≥ 0 | `100` | Interval between two per-piece snapshots written to `pieces.csv`; `0` writes none |
 
 ## Free-riders
 
@@ -130,6 +131,11 @@ python src/sim/simulation.py --arrivals poisson --arrival-rate 2 --seeding 0:1  
   `inf` = never leaves). `seed_class` and `seed_time` are empty for seeds and free-riders.
 - `series.csv`: one row per sample per seed (`entropy`, `min_rep`, `n_absent`, `n_leechers`,
   `n_seeds`). `n_leechers` counts every online peer still downloading, free-riders included.
+- `pieces.csv`: one row per snapshot (every `--piece-dt` seconds from t=0) per seed. `honest` and
+  `freerider` list, piece 0 first and space-separated, how many honest leechers and how many
+  free-riders still downloading hold each piece. `n_honest`, `n_freeriders` and `n_seeds` count the
+  peers online; the seeds (initial seeds and honest leechers that completed) hold every piece and are
+  in neither list.
 - `summary.csv`: one row per (`upload_bw` of the run, `kind`, `up_cap`), seeds excluded, with
   `n_peers`, `n_done` and completion-time statistics.
 - `config.json`: the `cfg` and `sim` parameters used.
@@ -152,7 +158,8 @@ Reads `peers.csv` and `series.csv` from each result directory (default output:
 |---|---|
 | `completion_cdf.png` | CDF of the completion time of the honest leechers, one curve per configuration. The y-axis is over every honest leecher, so a curve ending below 1 means some did not finish |
 | `availability.png` | `entropy`, `min_rep` and `n_absent` over time, one thin line per run, coloured by configuration. Samples with no leecher online are left blank |
-| `freerider_ratio.png` | Per configuration with free-riders: mean over runs of (mean free-rider `ct` / mean honest `ct`) of each run, error bar = standard deviation over runs. Only free-riders and honest leechers that finished are counted (a warning says how many did not). Not written if no run has free-riders |
+| `piece_availability.png` | Copies of every piece held by the honest leechers (blue) and by the free-riders (orange, stacked on top), one row per configuration (its first run with `pieces.csv`), at the snapshots just before 10%, 50% and 90% of the honest leechers and 50% of the free-riders had completed. Pieces are sorted by honest copies, so those the honest leechers lack are on the left; each panel counts the peers online and the pieces no honest leecher holds. Not written if no directory has `pieces.csv` |
+| `freerider_ratio.png` | Per configuration with free-riders: mean over runs of (median free-rider `ct` / median honest `ct`) of each run, error bar = standard deviation over runs. Only free-riders and honest leechers that finished are counted (a warning says how many did not). Not written if no run has free-riders |
 
 A configuration is one combination of run parameters; the labels name only the parameters that
 differ between the loaded directories. Runs of the same configuration are pooled.
@@ -174,27 +181,43 @@ python src/analysis/plot_results.py results/fr_tft results/fr_random --out resul
 
 ```bash
 python src/run_experiments.py                      # every experiment
+python src/run_experiments.py ablation             # packet 1: experiments 1-4
+python src/run_experiments.py conditions           # packet 2: experiments 5-8
 python src/run_experiments.py 1 4 5                # only experiments 1, 4 and 5 ([1 4 5] and 1,4,5 work too)
-python src/run_experiments.py free_riders departures   # experiments 4 and 7, by name
-python src/run_experiments.py --list               # experiments, their runs, and which runs are done
+python src/run_experiments.py free_riders departures   # experiments 7 and 8, by name
+python src/run_experiments.py --list               # packets, experiments, their runs, and which runs are done
 python src/run_experiments.py 6 --dry-run          # print the commands only
 python src/run_experiments.py 3 --plots-only       # figures from the runs already done
 python src/run_experiments.py 4 --rerun --max-procs 5
 ```
 
-| # | Name | Runs compared (the first of 2, 5, 7 is the reference) |
+The experiments come in two packets. In each comparison the first run is the reference.
+
+**`ablation`**: the baseline (random peer selection, random pieces, no free riders) and one choice at a time.
+
+| # | Name | Runs compared |
 |---|---|---|
-| 1 | `baseline` | random peer + random piece selection |
-| 2 | `tit_for_tat` | baseline vs tit-for-tat (random pieces): free riders with and without TFT |
-| 3 | `piece_selection` | tit-for-tat with random, rarest-first, sequential pieces |
-| 4 | `free_riders` | 0%, 10%, 25%, 50% free riders |
+| 1 | `baseline` | the baseline alone |
+| 2 | `baseline_free_riders` | baseline vs baseline + 25% free riders |
+| 3 | `piece_selection` | baseline (random pieces) vs rarest-first vs sequential, random peers, no free riders |
+| 4 | `peer_selection` | baseline + 25% free riders vs tit-for-tat + 25% free riders, random pieces |
+
+**`conditions`**: the standard swarm (tit-for-tat, rarest-first, 25% free riders; 10 seeds) under harder conditions.
+
+| # | Name | Runs compared |
+|---|---|---|
 | 5 | `flash_crowd` | Poisson arrivals vs all peers at t=0 |
-| 6 | `file_size` | 50 MiB, 500 MiB, 2 GiB (2 GiB: 2 seeds) |
-| 7 | `departures` | paper-base seeding vs leaving at once |
+| 6 | `file_size` | 50 MiB vs 500 MiB vs 2 GiB |
+| 7 | `free_riders` | 0% vs 10% vs 25% vs 50% free riders |
+| 8 | `departures` | calibrated seeding vs leaving at once (10 seeds) |
 
 Unless the table says otherwise: tit-for-tat, rarest-first, 500 peers of which 25% free riders,
-1 seed at 1e6 B/s, leecher capacities `250e3:0.55 500e3:0.3 1e6:0.15`, Poisson arrivals at 0.5/s,
-seeding `5:0.83 300:0.17`, 500 MiB (2000 pieces), 5 seeds, `--until 300000`.
+1 seed at 1e6 B/s, leecher capacities `250e3:0.55 500e3:0.3 1e6:0.15`, Poisson arrivals at 0.1/s,
+seeding `5:0.7932 1500:0.2034 inf:0.0034`, 500 MiB (2000 pieces), 5 seeds, `--until 300000`.
+The seeding is calibrated on the 500 MiB file and kept in seconds for the other sizes. In the measurement
+it reproduces, 17% of peers stayed an hour or more after finishing and about 3.1% ten hours or more,
+with downloads of about 240 kbps (a 500 MiB download: ~4.9 h). A 500 MiB download takes ~1500 s here,
+about 12 times less, so the times are divided by 12: 17% stay 300 s or more and 3.1% 3000 s or more.
 
 `src/run_experiments.py` holds this plan: the parameters shared by every run (`COMMON`), one entry
 per configuration (`RUNS`) and the runs each experiment compares (`EXPERIMENTS`). An experiment
@@ -204,4 +227,5 @@ once. Each run is one `simulation.py` call written to `results/experiments/<run>
 `command.txt` matches the current parameters is skipped, so the script can be stopped and restarted.
 Several runs go at once, up to `--max-procs` simulation processes (default: CPU count - 2), longest
 first. Experiment N's figures are written as `results/experiments/figures/N_<name>_completion_cdf.png`,
-`N_<name>_availability.png` and, with free-riders, `N_<name>_freerider_ratio.png`.
+`N_<name>_availability.png`, `N_<name>_piece_availability.png` and, with free-riders,
+`N_<name>_freerider_ratio.png`.

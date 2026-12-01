@@ -10,7 +10,7 @@ import plot_results
 
 SIM_DIR = Path(__file__).resolve().parents[2] / "sim"
 SCRIPT = Path(plot_results.__file__)
-FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png")
+FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png")
 
 
 def simulate(out, *args):
@@ -52,22 +52,35 @@ def test_freerider_ratios_per_run():
     assert (done, total) == (2, 4)
 
 
-def test_cli_writes_the_three_figures(tmp_path):
-    simulate(tmp_path / "tft", "--free-riders", "0.25")
-    simulate(tmp_path / "random", "--free-riders", "0.25", "--policy", "random")
+def test_piece_moments():
+    peer = lambda kind, t: {"kind": kind, "t_complete": "" if t is None else str(t)}
+    rows = ([peer("leecher", t) for t in (5, 1, 4, 2, 3, 6, 7, 8, 9, None)]      # 9 of 10 honest leechers done
+            + [peer("freerider", t) for t in (20, None, 10, None)] + [peer("seed", None)])
+    assert plot_results.piece_moments(rows) == [("10% of honest leechers done", 1.0),
+                                                ("50% of honest leechers done", 5.0),
+                                                ("90% of honest leechers done", 9.0),
+                                                ("50% of free-riders done", 20.0)]
+    assert [m for m, _ in plot_results.piece_moments(rows[:8])] == [      # 8 honest, all done, no free-riders
+        "10% of honest leechers done", "50% of honest leechers done", "90% of honest leechers done"]
+
+
+def test_cli_writes_the_four_figures(tmp_path):
+    simulate(tmp_path / "tft", "--free-riders", "0.25", "--piece-dt", "0.5")
+    simulate(tmp_path / "random", "--free-riders", "0.25", "--policy", "random", "--piece-dt", "0.5")
     res = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "tft"), str(tmp_path / "random"),
                           "--out", str(tmp_path / "fig")], check=True, capture_output=True, text=True)
     for name in FIGURES:
         assert (tmp_path / "fig" / name).stat().st_size > 0
-    assert "freerider_ratio.png" in res.stdout
+    assert "freerider_ratio.png" in res.stdout and "piece_availability.png" in res.stdout
 
 
-def test_cli_skips_ratio_without_free_riders(tmp_path):
-    simulate(tmp_path / "run")
+def test_cli_skips_ratio_and_pieces_without_data(tmp_path):
+    simulate(tmp_path / "run", "--piece-dt", "0")       # no free-riders, no snapshots
     subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "run"), "--out", str(tmp_path / "fig")],
                    check=True, capture_output=True)
     assert (tmp_path / "fig" / "completion_cdf.png").is_file() and (tmp_path / "fig" / "availability.png").is_file()
     assert not (tmp_path / "fig" / "freerider_ratio.png").exists()
+    assert not (tmp_path / "fig" / "piece_availability.png").exists()
 
 
 def test_cli_rejects_directory_without_csv(tmp_path):

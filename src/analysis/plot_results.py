@@ -4,8 +4,11 @@
     Reads peers.csv and series.csv from one or more result directories and writes:
         completion_cdf.png   CDF of the completion time of the honest leechers, one curve per configuration
         availability.png     entropy, min_rep and n_absent of the leecher-held copies over time, one line per run
-        freerider_ratio.png  free-rider / honest mean completion time per configuration
+        freerider_ratio.png  free-rider / honest median completion time per configuration
                              (written only if some run has free-riders that finished)
+        piece_availability.png  copies of every piece held by honest leechers and by free-riders at four
+                             moments of one run per configuration (from pieces.csv; written only if some
+                             directory has it)
 
     A configuration is one combination of the run parameters in CONFIG_COLS. Curves and bars are
     labelled with the parameters that differ between the loaded configurations; the runs of one
@@ -22,7 +25,11 @@ from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")                   # write files only, never open a window
+import matplotlib.patches
+import matplotlib.ticker
 import matplotlib.pyplot as plt
+
+csv.field_size_limit(2**31 - 1)         # a pieces.csv cell lists one count per piece: longer than the default limit
 
 
 # run parameters that simulation.py writes in every row; older result files may lack some of them
@@ -70,8 +77,8 @@ def completion_cdf(rows):
 
 def freerider_ratios(rows):
     '''
-        Per run: mean completion time of the free-riders that finished divided by the mean completion
-        time of the honest leechers that finished. A run gives no ratio if no free-rider or no honest
+        Per run: median completion time of the free-riders that finished divided by the median completion
+        time of the honest leechers that finished (medians: a few very slow peers would dominate means). A run gives no ratio if no free-rider or no honest
         leecher finished. Returns (ratios, free-riders that finished, free-riders in total).
     '''
     runs = defaultdict(lambda: {"leecher": [], FREE_RIDER: [], "n_fr": 0})
@@ -82,7 +89,7 @@ def freerider_ratios(rows):
         run["n_fr"] += r["kind"] == FREE_RIDER
         if r["ct"] != "":
             run[r["kind"]].append(float(r["ct"]))
-    ratios = [statistics.mean(v[FREE_RIDER]) / statistics.mean(v["leecher"])
+    ratios = [statistics.median(v[FREE_RIDER]) / statistics.median(v["leecher"])
               for v in runs.values() if v[FREE_RIDER] and v["leecher"]]
     return ratios, sum(len(v[FREE_RIDER]) for v in runs.values()), sum(v["n_fr"] for v in runs.values())
 
@@ -174,10 +181,122 @@ def plot_freerider_ratio(by_config, labels, path):
         ax.text(xi, m + s, f"{m:.2f}\n{n} run{'s' if n > 1 else ''}", ha="center", va="bottom", fontsize=8)
     ax.set_xticks(x, names, rotation=15 if len(names) > 2 else 0, ha="right" if len(names) > 2 else "center",
                   fontsize=8)
-    ax.set_ylabel("mean free-rider ct / mean honest ct")
+    ax.set_ylabel("median free-rider ct / median honest ct")
     ax.set_title("Free-riders vs honest leechers")
     ax.set_ylim(0, max(m + s for m, s in zip(means, stds)) * 1.25)
     fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return True
+
+
+HONEST_COLOR, FREE_RIDER_COLOR = "#257de0", "#f47230"     # categorical slots 1-2 of a colour-blind-checked palette
+
+
+def piece_moments(rows):
+    '''
+        Moments of one run (its peers.csv rows) shown by piece_availability.png, in time order, as
+        [(label, time)]: when 10%, 50% and 90% of its honest leechers had completed, and when half of
+        its free-riders had. A moment that never happened (too few peers finished) is left out.
+    '''
+    moments = []
+    for kind, name, quantiles in (("leecher", "honest leechers", (0.1, 0.5, 0.9)), (FREE_RIDER, "free-riders", (0.5,))):
+        n = sum(r["kind"] == kind for r in rows)
+        done = sorted(float(r["t_complete"]) for r in rows if r["kind"] == kind and r["t_complete"] != "")
+        for q in quantiles:
+            k = math.ceil(q * n)                                # the k-th completion reaches the fraction q
+            if n and k <= len(done):
+                moments.append((f"{q:.0%} of {name} done", done[k - 1]))
+    return sorted(moments, key=lambda m: m[1])
+
+
+def select_snapshots(path, config, seed, times):
+    '''
+        Rows of pieces.csv (path) of one run, one per time: the last snapshot at or before that time (the
+        first snapshot if all are later). Streams the file and keeps only those rows, since it can be large.
+    '''
+    best: dict[float, dict | None] = {t: None for t in times}
+    first: dict | None = None
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            if r["seed"] != seed or tuple(r.get(c, "") for c in CONFIG_COLS) != config:
+                continue
+            ts = float(r["t"])
+            if first is None or ts < float(first["t"]):
+                first = r
+            for t in times:
+                if ts <= t and (best[t] is None or ts > float(best[t]["t"])):
+                    best[t] = r
+    return [best[t] or first for t in times] if first else []
+
+
+def plot_piece_availability(dirs, peers, labels, path):
+    '''
+        Copies of every piece held by the peers still downloading: honest leechers (blue) with the
+        free-riders' copies stacked on top (orange). One row per configuration, from the first of its runs
+        that has pieces.csv; one panel per moment of piece_moments(). Pieces are sorted by honest copies, so
+        those the honest leechers lack are on the left. The seeds online hold every piece: they are not drawn,
+        only counted. Returns False, writing nothing, when no run has snapshots.
+    '''
+    have_pieces = {i for i, d in enumerate(dirs) if (Path(d) / "pieces.csv").is_file()}
+    runs = defaultdict(lambda: defaultdict(list))               # config -> run -> peers rows
+    for r in peers:
+        if r["_run"][0] in have_pieces:
+            runs[r["_config"]][r["_run"]].append(r)
+    panels = []                                                 # (config label, run, [(moment, snapshot row)])
+    for c, label in labels.items():
+        if c not in runs:
+            continue
+        run = min(runs[c], key=lambda k: (k[0], int(k[1])))
+        moments = piece_moments(runs[c][run])
+        snaps = select_snapshots(Path(dirs[run[0]]) / "pieces.csv", c, run[1], [t for _, t in moments])
+        cells = []                                              # (title, snapshot): moments sharing a snapshot share a panel
+        for (moment, _), snap in zip(moments, snaps):
+            if cells and cells[-1][1] is snap:
+                cells[-1] = (f"{cells[-1][0]}\n{moment}", snap)
+            else:
+                cells.append((moment, snap))
+        if cells:
+            panels.append((label, run, cells))
+    if not panels:
+        return False
+
+    ncols = max(len(p[2]) for p in panels)
+    fig = plt.figure(figsize=(3.6 * ncols, 3.4 * len(panels) + 0.6), layout="constrained")
+    subfigs = fig.subfigures(len(panels), 1, squeeze=False)[:, 0]
+    for sub, (label, run, cells) in zip(subfigs, panels):
+        axes = sub.subplots(1, ncols, squeeze=False)[0]         # own y-scale each: the swarm shrinks over time
+        sub.suptitle(f"{label} (replication: seed {run[1]})", fontsize=10)
+        for ax, (moment, snap) in zip(axes, cells):
+            honest = [int(x) for x in snap["honest"].split()]
+            free = [int(x) for x in snap["freerider"].split()]
+            order = sorted(range(len(honest)), key=lambda i: (honest[i], free[i]))
+            h = [honest[i] for i in order]
+            top = [honest[i] + free[i] for i in order]
+            edges = range(len(h) + 1)
+            ax.stairs(h, edges, fill=True, color=HONEST_COLOR, lw=0)
+            ax.stairs(top, edges, baseline=h, fill=True, color=FREE_RIDER_COLOR, lw=0)
+            ax.stairs(h, edges, color="white", lw=0.6)          # thin gap between the two layers
+            no_honest = sum(x == 0 for x in honest)
+            only_free = sum(x == 0 and y > 0 for x, y in zip(honest, free))
+            ax.text(0.03, 0.97, f"downloading: {snap['n_honest']} honest, {snap['n_freeriders']} free-riders\n"
+                                f"seeds online (hold every piece): {snap['n_seeds']}\n"
+                                f"pieces no honest leecher holds: {no_honest}\n"
+                                f"   of which free-riders hold: {only_free}",
+                    transform=ax.transAxes, va="top", ha="left", fontsize=7, color="#333333")
+            ax.set_title(f"{moment}\nsnapshot t = {float(snap['t']):.0f} s", fontsize=8)
+            ax.set_xlim(0, len(h))
+            ax.set_ylim(0, max(1, max(top)) * 1.5)              # headroom for the text above the bars
+            ax.yaxis.set_major_locator(matplotlib.ticker.MaxNLocator(integer=True))     # copies are whole peers
+            ax.grid(axis="y", alpha=0.3)
+            ax.tick_params(labelsize=7)
+            ax.set_xlabel("pieces, sorted by honest copies", fontsize=8)
+        for ax in axes[len(cells):]:
+            ax.set_visible(False)
+        axes[0].set_ylabel("peers holding the piece", fontsize=8)
+    handles = [matplotlib.patches.Patch(color=HONEST_COLOR, label="honest leechers"),
+               matplotlib.patches.Patch(color=FREE_RIDER_COLOR, label="free-riders")]
+    fig.legend(handles=handles, loc="outside upper center", ncol=2, fontsize=8, frameon=False)
     fig.savefig(path, dpi=150)
     plt.close(fig)
     return True
@@ -208,6 +327,10 @@ def main():
         written.append(out / "freerider_ratio.png")
     else:
         print("no run has free-riders that finished: freerider_ratio.png not written")
+    if plot_piece_availability(a.dirs, peers, labels, out / "piece_availability.png"):
+        written.append(out / "piece_availability.png")
+    else:
+        print("no directory has pieces.csv snapshots: piece_availability.png not written")
     print("wrote " + ", ".join(str(p) for p in written))
 
 

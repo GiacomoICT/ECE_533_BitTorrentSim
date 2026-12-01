@@ -1,0 +1,13 @@
+/home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/src/.venv/bin/python /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/src/sim/simulation.py --out /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s --jobs 5 --seeds 5 --policy tft --piece-policy rarest --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.55 500e3:0.3 1e6:0.15 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.5 --seeding 0:1 --n-pieces 2000 --until 300000
+
+policy tft, piece policy rarest, capacity classes 250000:0.55 500000:0.3 1000000:0.15, seed capacity 1000000 B/s, 500 non-seed peers (125 free-riders) + 1 seed(s), arrivals poisson (arrival_rate=0.5), seeding 0:1, min neighbors 20, 5 seeds, 5 jobs, 2000 x 256 KiB pieces -> /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s
+  capacity classes, seed 0: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1452.3 s, ended t=28996.7 s, wall 2312.6 s
+  capacity classes, seed 1: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1641.1 s, ended t=36365.4 s, wall 2450.7 s
+  capacity classes, seed 2: 500/500 non-seed peers done (125/125 free-riders), median honest ct 2086.9 s, ended t=20732.8 s, wall 2596.4 s
+  capacity classes, seed 3: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1979.3 s, ended t=3710.8 s, wall 2177.3 s
+  capacity classes, seed 4: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1562.4 s, ended t=42506.9 s, wall 1994.1 s
+  capacity classes, leecher up_cap 250000: 1030/1030 done, mean ct 2244.2 s, median 2102.8 s, max 28516.4 s
+  capacity classes, leecher up_cap 500000: 565/565 done, mean ct 1451.2 s, median 1243.0 s, max 3216.9 s
+  capacity classes, leecher up_cap 1000000: 280/280 done, mean ct 1328.5 s, median 1189.5 s, max 3141.1 s
+  capacity classes, freerider up_cap 0: 625/625 done, mean ct 15135.8 s, median 14199.7 s, max 42406.7 s
+wrote /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s/peers.csv, /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s/series.csv, /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s/summary.csv, /home/giacomoarag/Documents/School/UIC_2627/ECE_533/Project/Part_2/ECE_533_BitTorrentSim/results/experiments/tft_rarest_fr25_depart0s/config.json

@@ -1,5 +1,7 @@
 import math
 
+FREE_RIDER = "freerider"    # same value as peer.FREE_RIDER
+
 def norm_entropy(counts):
     """
         Shannon entropy of piece copy counts, scaled to [0, 1]; 1 = perfectly balanced.
@@ -21,7 +23,9 @@ class Metrics:
 
         # Global swarm state
         self.replicas = [0] * n_pieces      # c_i = number of online peers holding piece i, +1 when peer joins with pieces or receives a new piece, -1 when peer leaves
+        self.fr_replicas = [0] * n_pieces   # the part of c_i held by free-riders (they never upload it)
         self.n_online = 0                   # n of peers in the swarm
+        self.n_fr_online = 0                # n of free-riders in the swarm
         self.n_seeds = 0                    # n of seeds
         self.n_done = 0                     # n of non-seed peers (free-riders included) that downloaded all the pieces
 
@@ -29,6 +33,7 @@ class Metrics:
         self.rec = {}                       # peer_id -> one row of peers.csv, dict from peer id to peer's record, ie type, arrival time,...
         self.piece_t = {}                   # peer_id -> time each piece arrived
         self.series = []                    # rows of series.csv
+        self.pieces = []                    # rows of pieces.csv (per-piece snapshots, see sample_pieces)
         self.all_done = env.event()         # using .succeed() will trigger it, when all pieces arrives
 
     def on_join(self, peer):
@@ -45,6 +50,10 @@ class Metrics:
         self.n_online += 1
         for p in peer.have:
             self.replicas[p] += 1       # add all the pieces that the peer has to replicas
+        if peer.kind == FREE_RIDER:
+            self.n_fr_online += 1
+            for p in peer.have:
+                self.fr_replicas[p] += 1
         if len(peer.have) == self.M:
             self.n_seeds += 1           # if peer already have all the pieces it is a seed
 
@@ -68,6 +77,8 @@ class Metrics:
             Function called by the downloader. It says that the peer now have that piece
         '''
         self.replicas[piece] += 1                   # one more peer in the swarm has that piece
+        if peer.kind == FREE_RIDER:
+            self.fr_replicas[piece] += 1
         self.piece_t[peer.id].append(self.env.now)  # arrival time of piece i
         if len(peer.have) == self.M:
             self._complete(peer)                    # if last piece arrived peer is complete
@@ -81,6 +92,10 @@ class Metrics:
         self.n_online -= 1
         for p in peer.have:
             self.replicas[p] -= 1
+        if peer.kind == FREE_RIDER:
+            self.n_fr_online -= 1
+            for p in peer.have:
+                self.fr_replicas[p] -= 1
         if len(peer.have) == self.M:
             self.n_seeds -= 1
 
@@ -99,6 +114,7 @@ class Metrics:
             r["median_gap"] = gaps[len(gaps) // 2]              # typical time between pieces, the median
         k = math.ceil(0.95 * len(t)) - 1                        # find the moment the peer reached 95%
         r["tail_frac"] = (t[-1] - t[k]) / r["ct"] if r["ct"] else 0.0  # time spent on last 5% of pieces / total completion time
+        del self.piece_t[peer.id]                               # the arrival times are not needed any more: free them
         self.n_seeds += 1                                       # add to count one more seed available
         self.n_done += 1                                        # add to count one more peer has completed the download
         if self.n_done == self.n_expected and not self.all_done.triggered:
@@ -123,4 +139,28 @@ class Metrics:
         '''
         while True:
             self.sample()
+            yield self.env.timeout(dt)
+
+    def sample_pieces(self):
+        '''
+            Snapshot of every piece's copies among the peers still downloading, split by kind (one row
+            of pieces.csv): "honest" and "freerider" hold the copy count of each piece, space-separated,
+            piece 0 first. The seeds online (n_seeds, initial seeds and honest leechers that completed)
+            hold every piece and are in neither list. A free-rider leaves as soon as it completes, so
+            every free-rider online is still downloading.
+        '''
+        fr = self.fr_replicas
+        honest = [c - self.n_seeds - f for c, f in zip(self.replicas, fr)]
+        self.pieces.append(dict(self.params,
+                                t=self.env.now,
+                                n_seeds=self.n_seeds,
+                                n_honest=self.n_online - self.n_seeds - self.n_fr_online,  # honest leechers downloading
+                                n_freeriders=self.n_fr_online,
+                                honest=" ".join(map(str, honest)),
+                                freerider=" ".join(map(str, fr))))
+
+    def piece_sampler(self, dt):
+        '''Calls sample_pieces every dt seconds.'''
+        while True:
+            self.sample_pieces()
             yield self.env.timeout(dt)

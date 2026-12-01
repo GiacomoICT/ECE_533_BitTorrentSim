@@ -23,6 +23,8 @@ class Config:
     share_idle_bandwidth: bool = False  # see Peer.current_rate()
     choke_policy: str = "tft"           # regular slots: "tft" = best rate, "random" = uniform baseline
     piece_policy: str = "rarest"        # next piece: "rarest", "sequential" or "random", see Peer.pick()
+    keep_piece_log: bool = True         # record PeerStats.piece_log; only the tests read it, and at
+                                        # thousands of pieces it is most of a run's memory
 
     def __post_init__(self):
         if self.choke_policy not in CHOKE_POLICIES:
@@ -96,6 +98,8 @@ class Peer:
         self.inbox = simpy.Store(env)
         self.have = set(initial_pieces)
         self.have_bits = _bits(self.have)   # same pieces as have, as a bitfield; always update both
+        if self.is_complete():
+            self.have = range(cfg.n_pieces)     # complete: same contents, without per-piece storage
         self.requested = set()
         self.inflight = {}                  # done -> (piece, uploader)
         self.neighbors = set()
@@ -227,7 +231,8 @@ class Peer:
     def _on_piece(self, piece, src):
         self.have.add(piece)
         self.have_bits |= 1 << piece
-        self.stats.piece_log.append((self.env.now, piece, src.pid))
+        if self.cfg.keep_piece_log:
+            self.stats.piece_log.append((self.env.now, piece, src.pid))
         if self.metrics is not None:
             self.metrics.on_piece(self, piece)  # peer has a new seed
         for n in _sorted(self.neighbors):
@@ -239,6 +244,7 @@ class Peer:
 
     def _on_complete(self):
         self.stats.completion_time = self.env.now
+        self.have = range(self.cfg.n_pieces)            # never changes again: same contents, no per-piece storage
         if not self.uploads:
             self.leave()                                # a free-rider never seeds: it leaves at once
             return
@@ -395,6 +401,8 @@ class Peer:
                 proc.interrupt(LEFT)
         if self.on_leave:
             self.on_leave(self)
+        self.availability = Counter()                   # no neighbors left (the subtractions left only zeros);
+                                                        # a peer that left never picks again
 
     def check_invariants(self):
         assert len(self.unchoked) <= self.n_slots and len(self.transfers) <= self.n_slots

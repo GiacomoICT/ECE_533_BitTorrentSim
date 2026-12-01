@@ -20,6 +20,7 @@
         python src/sim/simulation.py --seeds 10 --arrivals poisson --arrival-rate 2 --seeding 5:0.83 300:0.17 --out results/churn
 
     Writes peers.csv (one row per peer per seed), series.csv (one row per sample per seed),
+    pieces.csv (per-piece copies held by honest leechers and free-riders, one row per snapshot per seed),
     summary.csv (one row per run capacity, peer kind and peer capacity) and config.json
     (the cfg and sim used) into the output directory. See src/USAGE.md for every option.
 """
@@ -41,6 +42,7 @@ cfg = peer.Config(
         rechoke_interval=10,        # seconds, as in BitTorrent
         optimistic_every=3,         # rechoke rounds -> optimistic unchoke rotates every 30 s
         piece_size=262144,
+        keep_piece_log=False,       # per-peer receive log, read only by the tests: saves ~half the memory
 )
 
 # Simulation-level parameters (not part of peer.Config)
@@ -59,6 +61,7 @@ sim = {
                                     # None = they never leave. Free-riders always leave as soon as they complete
         "until": 3600,              # safety cap, seconds (the run stops as soon as every non-seed peer completes)
         "sample_dt": 1.0,           # seconds between two rows of the series
+        "piece_dt": 100.0,          # seconds between two per-piece snapshots (pieces.csv); 0 = none
         "n_neighbors": 50,          # max neighbors per peer (initiated + accepted)
         "max_initiate": 40,         # max connections a peer opens itself; the rest are left for incoming
         "min_neighbors": 20,        # a peer that falls below this many neighbors asks the tracker again; 0 = never
@@ -325,17 +328,19 @@ def build(cfg, sim, seed):
 def run_one(cfg, sim, seed):
     env, m, _, _ = build(cfg, sim, seed)
     env.process(m.sampler(sim["sample_dt"]))
+    if sim["piece_dt"] > 0:
+        env.process(m.piece_sampler(sim["piece_dt"]))
     env.run(until=env.any_of([m.all_done, env.timeout(sim["until"])]))      # all non-seed peers done, or horizon
     if not m.series or m.series[-1]["t"] != env.now:
         m.sample()                                  # make the series end on the final state
-    return list(m.rec.values()), m.series
+    return list(m.rec.values()), m.series, m.pieces
 
 
 def _run_seed(args):
     cfg, sim, seed = args
     t0 = time.perf_counter()
-    rows, series = run_one(cfg, sim, seed)
-    return seed, rows, series, time.perf_counter() - t0
+    rows, series, pieces = run_one(cfg, sim, seed)
+    return seed, rows, series, pieces, time.perf_counter() - t0
 
 
 def write_csv(path, rows):
@@ -452,6 +457,16 @@ def _positive_float(s):
     return value
 
 
+def _non_negative_float(s):
+    try:
+        value = float(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number {s!r}")
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number >= 0, got {s!r}")
+    return value
+
+
 def _fraction(s):
     try:
         value = float(s)
@@ -508,6 +523,9 @@ def main():
                          "Free-riders always leave at once")
     ap.add_argument("--min-neighbors", type=_non_negative_int, default=sim["min_neighbors"], metavar="N",
                     help=f"a peer below N neighbors gets new ones from the tracker; 0 = never (default {sim['min_neighbors']})")
+    ap.add_argument("--piece-dt", type=_non_negative_float, default=sim["piece_dt"], metavar="SECONDS",
+                    help="seconds between two snapshots of every piece's copies held by honest leechers and "
+                         f"free-riders (pieces.csv); 0 = none (default {sim['piece_dt']:g})")
     a = ap.parse_args()
 
     # each staggered process needs exactly its own parameter; flags it does not use are rejected
@@ -539,7 +557,7 @@ def main():
     run_cfg = dataclasses.replace(cfg, choke_policy=a.policy, piece_policy=a.piece_policy, n_pieces=a.n_pieces)
     base = {**sim, **arrival, "n_expected": a.n_expected, "n_seeds": a.n_seeds, "until": a.until,
             "free_riders": a.free_riders, "seed_capacity": a.seed_capacity, "capacity_classes": classes,
-            "arrivals": a.arrivals, "seeding": seeding, "min_neighbors": a.min_neighbors}
+            "arrivals": a.arrivals, "seeding": seeding, "min_neighbors": a.min_neighbors, "piece_dt": a.piece_dt}
     if classes:
         if base["seed_capacity"] is None:
             base["seed_capacity"] = sim["upload_bw"]
@@ -564,9 +582,9 @@ def main():
           f"{a.seeds} seeds, {jobs} jobs, "
           f"{run_cfg.n_pieces} x {run_cfg.piece_size // 1024} KiB pieces -> {out}")
 
-    all_rows, all_series, incomplete = [], [], 0
+    all_rows, all_series, all_pieces, incomplete = [], [], [], 0
     with ProcessPoolExecutor(max_workers=jobs) as ex:
-        for (_, run_sim, _), (seed, rows, series, wall) in zip(tasks, ex.map(_run_seed, tasks)):
+        for (_, run_sim, _), (seed, rows, series, pieces, wall) in zip(tasks, ex.map(_run_seed, tasks)):
             peers_ = [r for r in rows if r["kind"] != "seed"]
             done = [r for r in peers_ if r["ct"] is not None]
             incomplete += len(peers_) - len(done)
@@ -579,9 +597,15 @@ def main():
                   f"ended t={series[-1]['t']:.1f} s, wall {wall:.1f} s")
             all_rows += rows
             all_series += series
+            all_pieces += pieces
 
     write_csv(out / "peers.csv", all_rows)
     write_csv(out / "series.csv", all_series)
+    written = [out / "peers.csv", out / "series.csv"]
+    (out / "pieces.csv").unlink(missing_ok=True)       # never leave the snapshots of an earlier run
+    if all_pieces:
+        write_csv(out / "pieces.csv", all_pieces)
+        written.append(out / "pieces.csv")
     summary = summarize(all_rows)
     write_csv(out / "summary.csv", summary)
     (out / "config.json").write_text(json.dumps(
@@ -594,7 +618,7 @@ def main():
               f"mean ct {fmt(r['ct_mean'])} s, median {fmt(r['ct_median'])} s, max {fmt(r['ct_max'])} s")
     if incomplete:
         print(f"WARNING: {incomplete} non-seed peers did not complete before until={a.until} s")
-    print(f"wrote {out / 'peers.csv'}, {out / 'series.csv'}, {out / 'summary.csv'}, {out / 'config.json'}")
+    print("wrote " + ", ".join(str(p) for p in [*written, out / "summary.csv", out / "config.json"]))
 
 
 if __name__ == "__main__":

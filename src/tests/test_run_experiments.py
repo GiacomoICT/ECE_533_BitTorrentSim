@@ -10,22 +10,43 @@ import run_experiments as rx
 
 
 @pytest.mark.parametrize("tokens, expected", [
-    ([], [1, 2, 3, 4, 5, 6, 7]),                        # nothing chosen: every experiment
+    ([], [1, 2, 3, 4, 5, 6, 7, 8]),                     # nothing chosen: every experiment
     (["1", "4", "5"], [1, 4, 5]),
     (["[1", "4", "5]"], [1, 4, 5]),                     # what a shell passes for [1 4 5]
     (["[1,4,5]"], [1, 4, 5]),
     (["5,1", "4"], [1, 4, 5]),                          # any order, sorted
-    (["4", "4", "free_riders"], [4]),                   # duplicates count once
-    (["Flash-Crowd", "departures"], [5, 7]),            # names, case and - vs _ ignored
+    (["7", "7", "free_riders"], [7]),                   # duplicates count once
+    (["Flash-Crowd", "departures"], [5, 8]),            # names, case and - vs _ ignored
+    (["ablation"], [1, 2, 3, 4]),                       # packets
+    (["Conditions"], [5, 6, 7, 8]),
+    (["conditions", "1"], [1, 5, 6, 7, 8]),             # packets and experiments mixed
 ])
 def test_select_experiments(tokens, expected):
     assert rx.select_experiments(tokens) == expected
 
 
-@pytest.mark.parametrize("tokens", [["0"], ["8"], ["1", "x"], ["free riders"], ["-1"]])
+@pytest.mark.parametrize("tokens", [["0"], ["9"], ["1", "x"], ["free riders"], ["-1"], ["packet"]])
 def test_select_experiments_rejects_unknown(tokens):
     with pytest.raises(ValueError):
         rx.select_experiments(tokens)
+
+
+def test_packets_split_the_experiments():
+    members = [n for _, exps in rx.PACKETS.values() for n in exps]
+    assert sorted(members) == list(rx.EXPERIMENTS)      # every experiment in exactly one packet
+    assert not set(rx.PACKETS) & {name for name, _ in rx.EXPERIMENTS.values()}     # no name clash
+
+
+def test_ablation_baseline_and_standard_swarm():
+    '''The ablation starts from random peers and pieces without free riders; every condition from the standard swarm.'''
+    base = rx.options("random_random_fr0")
+    assert (base["--policy"], base["--piece-policy"], base["--free-riders"]) == ("random", "random", "0")
+    for n in rx.PACKETS["ablation"][1]:
+        assert rx.EXPERIMENTS[n][1][0] in ("random_random_fr0", "random_random_fr25")
+    for n in rx.PACKETS["conditions"][1]:
+        assert "tft_rarest_fr25" in rx.EXPERIMENTS[n][1]
+    std = rx.options("tft_rarest_fr25")
+    assert (std["--policy"], std["--piece-policy"], std["--free-riders"]) == ("tft", "rarest", "0.25")
 
 
 def test_every_run_belongs_to_an_experiment():
