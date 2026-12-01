@@ -1,2 +1,0 @@
-C:\Projects\ECE533_project\ECE_533_BitTorrentSim\.venv\Scripts\python.exe C:\Projects\ECE533_project\ECE_533_BitTorrentSim\src\sim\simulation.py --out C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25_2GiB --jobs 2 --seeds 2 --policy tft --piece-policy rarest --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.55 500e3:0.3 1e6:0.15 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.5 --seeding 5:0.83 300:0.17 --n-pieces 8192 --until 300000
-

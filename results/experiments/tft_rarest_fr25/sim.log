@@ -1,0 +1,13 @@
+C:\Projects\ECE533_project\ECE_533_BitTorrentSim\.venv\Scripts\python.exe C:\Projects\ECE533_project\ECE_533_BitTorrentSim\src\sim\simulation.py --out C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25 --jobs 5 --seeds 5 --policy tft --piece-policy rarest --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.55 500e3:0.3 1e6:0.15 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.5 --seeding 5:0.83 300:0.17 --n-pieces 2000 --until 300000
+
+policy tft, piece policy rarest, capacity classes 250000:0.55 500000:0.3 1000000:0.15, seed capacity 1000000 B/s, 500 non-seed peers (125 free-riders) + 1 seed(s), arrivals poisson (arrival_rate=0.5), seeding 5:0.83 300:0.17, min neighbors 20, 5 seeds, 5 jobs, 2000 x 256 KiB pieces -> C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25
+  capacity classes, seed 0: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1407.3 s, ended t=32146.0 s, wall 3828.4 s
+  capacity classes, seed 1: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1486.8 s, ended t=35799.3 s, wall 3753.2 s
+  capacity classes, seed 2: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1601.7 s, ended t=29923.5 s, wall 3783.7 s
+  capacity classes, seed 3: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1611.5 s, ended t=23978.6 s, wall 3798.5 s
+  capacity classes, seed 4: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1446.5 s, ended t=36086.6 s, wall 3757.3 s
+  capacity classes, leecher up_cap 250000: 1030/1030 done, mean ct 2060.1 s, median 1884.5 s, max 32544.7 s
+  capacity classes, leecher up_cap 500000: 565/565 done, mean ct 1265.2 s, median 1257.6 s, max 1745.3 s
+  capacity classes, leecher up_cap 1000000: 280/280 done, mean ct 1183.3 s, median 1242.1 s, max 1757.6 s
+  capacity classes, freerider up_cap 0: 625/625 done, mean ct 19243.6 s, median 19075.0 s, max 35512.5 s
+wrote C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25\peers.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25\series.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25\summary.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_rarest_fr25\config.json

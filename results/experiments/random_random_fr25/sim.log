@@ -1,2 +1,13 @@
 C:\Projects\ECE533_project\ECE_533_BitTorrentSim\.venv\Scripts\python.exe C:\Projects\ECE533_project\ECE_533_BitTorrentSim\src\sim\simulation.py --out C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25 --jobs 5 --seeds 5 --policy random --piece-policy random --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.55 500e3:0.3 1e6:0.15 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.5 --seeding 5:0.83 300:0.17 --n-pieces 2000 --until 300000
 
+policy random, piece policy random, capacity classes 250000:0.55 500000:0.3 1000000:0.15, seed capacity 1000000 B/s, 500 non-seed peers (125 free-riders) + 1 seed(s), arrivals poisson (arrival_rate=0.5), seeding 5:0.83 300:0.17, min neighbors 20, 5 seeds, 5 jobs, 2000 x 256 KiB pieces -> C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25
+  capacity classes, seed 0: 500/500 non-seed peers done (125/125 free-riders), median honest ct 2402.2 s, ended t=3328.6 s, wall 3960.7 s
+  capacity classes, seed 1: 500/500 non-seed peers done (125/125 free-riders), median honest ct 1990.4 s, ended t=2953.2 s, wall 3817.0 s
+  capacity classes, seed 2: 500/500 non-seed peers done (125/125 free-riders), median honest ct 2300.6 s, ended t=3138.1 s, wall 3917.9 s
+  capacity classes, seed 3: 500/500 non-seed peers done (125/125 free-riders), median honest ct 2284.4 s, ended t=2960.4 s, wall 3927.8 s
+  capacity classes, seed 4: 500/500 non-seed peers done (125/125 free-riders), median honest ct 2217.5 s, ended t=3076.0 s, wall 3894.9 s
+  capacity classes, leecher up_cap 250000: 1030/1030 done, mean ct 2203.8 s, median 2220.8 s, max 2708.5 s
+  capacity classes, leecher up_cap 500000: 565/565 done, mean ct 2205.6 s, median 2217.9 s, max 2705.5 s
+  capacity classes, leecher up_cap 1000000: 280/280 done, mean ct 2202.4 s, median 2220.5 s, max 2699.0 s
+  capacity classes, freerider up_cap 0: 625/625 done, mean ct 2208.3 s, median 2241.0 s, max 2699.1 s
+wrote C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25\peers.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25\series.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25\summary.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\random_random_fr25\config.json

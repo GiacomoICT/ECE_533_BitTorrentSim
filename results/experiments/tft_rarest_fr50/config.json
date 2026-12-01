@@ -1,0 +1,60 @@
+{
+  "cfg": {
+    "n_pieces": 2000,
+    "piece_size": 262144,
+    "block_size": 16384,
+    "rechoke_interval": 10,
+    "optimistic_every": 3,
+    "n_regular_unchoke": 4,
+    "share_idle_bandwidth": true,
+    "choke_policy": "tft",
+    "piece_policy": "rarest"
+  },
+  "sim": {
+    "n_expected": 500,
+    "n_seeds": 1,
+    "upload_bw": null,
+    "seed_capacity": 1000000,
+    "capacity_classes": [
+      [
+        250000,
+        0.55
+      ],
+      [
+        500000,
+        0.3
+      ],
+      [
+        1000000,
+        0.15
+      ]
+    ],
+    "free_riders": 0.5,
+    "arrivals": "poisson",
+    "arrival_rate": 0.5,
+    "arrival_window": null,
+    "arrival_tau": null,
+    "seeding": [
+      [
+        5.0,
+        0.83
+      ],
+      [
+        300.0,
+        0.17
+      ]
+    ],
+    "until": 300000.0,
+    "sample_dt": 1.0,
+    "n_neighbors": 50,
+    "max_initiate": 40,
+    "min_neighbors": 20
+  },
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ]
+}
