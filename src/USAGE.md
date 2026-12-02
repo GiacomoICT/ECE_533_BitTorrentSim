@@ -160,6 +160,7 @@ Reads `peers.csv` and `series.csv` from each result directory (default output:
 | `availability.png` | `entropy`, `min_rep` and `n_absent` over time, one thin line per run, coloured by configuration. Samples with no leecher online are left blank |
 | `piece_availability.png` | Copies of every piece held by the honest leechers (blue) and by the free-riders (orange, stacked on top), one row per configuration (its first run with `pieces.csv`), at the snapshots just before 10%, 50% and 90% of the honest leechers and 50% of the free-riders had completed. Pieces are sorted by honest copies, so those the honest leechers lack are on the left; each panel counts the peers online and the pieces no honest leecher holds. Not written if no directory has `pieces.csv` |
 | `freerider_ratio.png` | Per configuration with free-riders: mean over runs of (median free-rider `ct` / median honest `ct`) of each run, error bar = standard deviation over runs. Only free-riders and honest leechers that finished are counted (a warning says how many did not). Not written if no run has free-riders |
+| `honest_entropy.png` | Normalized entropy of the piece copies over time, from the `pieces.csv` snapshots (every `--piece-dt` s), one thin line per run coloured by configuration: top, the copies held by the **honest leechers** still downloading only; bottom, by honest leechers + free-riders (the `entropy` of `availability.png`, at the snapshot times only). Snapshots with no copy are left blank. Not written if no directory has `pieces.csv` |
 | `last_piece.png` | Wait for the last piece (`last_gap`, the time between a peer's last two pieces) of the honest leechers that finished: for every x, the fraction that waited longer than x, one curve per configuration, both axes logarithmic so the peers stuck on their last piece stay visible. The legend gives the fraction that waited more than 60 s (dotted line) |
 
 A configuration is one combination of run parameters; the labels name only the parameters that
@@ -229,5 +230,6 @@ once. Each run is one `simulation.py` call written to `results/experiments/<run>
 `command.txt` matches the current parameters is skipped, so the script can be stopped and restarted.
 Several runs go at once, up to `--max-procs` simulation processes (default: CPU count - 2), longest
 first. Experiment N's figures are written as `results/experiments/figures/N_<name>_completion_cdf.png`,
-`N_<name>_availability.png`, `N_<name>_piece_availability.png`, `N_<name>_last_piece.png` and, with
+`N_<name>_availability.png`, `N_<name>_piece_availability.png`, `N_<name>_last_piece.png`,
+`N_<name>_honest_entropy.png` (runs with `pieces.csv` only) and, with
 free-riders, `N_<name>_freerider_ratio.png`.

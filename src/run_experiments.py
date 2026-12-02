@@ -128,7 +128,7 @@ PACKETS = {
                    [5, 6, 7, 8]),
 }
 FIGURE_FILES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png",
-                "last_piece.png")
+                "last_piece.png", "honest_entropy.png")
 
 
 def select_experiments(tokens):

@@ -1,3 +1,4 @@
+import math
 import subprocess
 import sys
 from pathlib import Path
@@ -10,7 +11,8 @@ import plot_results
 
 SIM_DIR = Path(__file__).resolve().parents[2] / "sim"
 SCRIPT = Path(plot_results.__file__)
-FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png", "last_piece.png")
+FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png", "last_piece.png",
+           "honest_entropy.png")
 
 
 def simulate(out, *args):
@@ -71,6 +73,30 @@ def test_last_piece_waits_honest_leechers_that_finished():
     assert plot_results.last_piece_waits(rows) == [0.5, 3.5]
 
 
+def test_norm_entropy():
+    assert plot_results.norm_entropy([3, 3, 3, 3]) == pytest.approx(1.0)
+    assert plot_results.norm_entropy([5, 0, 0, 0]) == 0
+    assert plot_results.norm_entropy([1, 1, 0, 0]) == pytest.approx(0.5)      # ln 2 / ln 4
+    assert math.isnan(plot_results.norm_entropy([0, 0, 0]))
+
+
+def test_snapshot_entropies_split_honest_and_free_riders(tmp_path):
+    '''Honest entropy ignores the free-riders' copies; runs are keyed by (config, (directory, seed)), sorted by time.'''
+    (tmp_path / "pieces.csv").write_text("seed,policy,t,honest,freerider\n"
+                                         "0,tft,100,1 1 0 0,0 0 2 2\n"
+                                         "0,tft,0,0 0 0 0,0 0 0 0\n"
+                                         "1,tft,0,2 2 2 2,0 0 0 0\n")
+    runs = plot_results.snapshot_entropies([tmp_path, tmp_path / "none"])     # the second has no pieces.csv
+    config = ("tft",) + ("",) * (len(plot_results.CONFIG_COLS) - 1)
+    assert set(runs) == {(config, (0, "0")), (config, (0, "1"))}
+    t, honest, both = runs[(config, (0, "0"))]
+    assert t == [0.0, 100.0]
+    assert math.isnan(honest[0]) and math.isnan(both[0])                     # nobody downloading at t=0
+    assert honest[1] == pytest.approx(0.5)                                   # free-riders' pieces 2 and 3 ignored
+    assert both[1] == pytest.approx(plot_results.norm_entropy([1, 1, 2, 2]))
+    assert runs[(config, (0, "1"))][1] == [pytest.approx(1.0)]
+
+
 def test_cli_writes_every_figure(tmp_path):
     simulate(tmp_path / "tft", "--free-riders", "0.25", "--piece-dt", "0.5")
     simulate(tmp_path / "random", "--free-riders", "0.25", "--policy", "random", "--piece-dt", "0.5")
@@ -89,6 +115,7 @@ def test_cli_skips_ratio_and_pieces_without_data(tmp_path):
         assert (tmp_path / "fig" / name).is_file()
     assert not (tmp_path / "fig" / "freerider_ratio.png").exists()
     assert not (tmp_path / "fig" / "piece_availability.png").exists()
+    assert not (tmp_path / "fig" / "honest_entropy.png").exists()
 
 
 def test_cli_rejects_directory_without_csv(tmp_path):

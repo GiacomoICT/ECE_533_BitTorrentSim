@@ -11,6 +11,9 @@
                              directory has it)
         last_piece.png       fraction of the honest leechers that waited longer than x for their last piece,
                              one curve per configuration, log-log (the last-piece problem)
+        honest_entropy.png   entropy over time of the copies held by the honest leechers only, and by honest
+                             leechers + free-riders, one line per run (from pieces.csv; written only if some
+                             directory has it)
 
     A configuration is one combination of the run parameters in CONFIG_COLS. Curves and bars are
     labelled with the parameters that differ between the loaded configurations; the runs of one
@@ -94,6 +97,38 @@ def freerider_ratios(rows):
     ratios = [statistics.median(v[FREE_RIDER]) / statistics.median(v["leecher"])
               for v in runs.values() if v[FREE_RIDER] and v["leecher"]]
     return ratios, sum(len(v[FREE_RIDER]) for v in runs.values()), sum(v["n_fr"] for v in runs.values())
+
+
+def norm_entropy(counts):
+    '''
+        Shannon entropy of piece copy counts scaled to [0, 1], 1 = every piece equally replicated; nan when
+        there is no copy. Same as metrics.norm_entropy, repeated so the simulator is not imported.
+    '''
+    total = sum(counts)
+    if total == 0 or len(counts) < 2:
+        return math.nan
+    return -sum(c / total * math.log(c / total) for c in counts if c > 0) / math.log(len(counts))
+
+
+def snapshot_entropies(dirs):
+    '''
+        Entropy of each pieces.csv snapshot of every directory that has one, as {(config, run): (times,
+        honest, all)}, sorted by time: "honest" over the copies held by the honest leechers still downloading,
+        "all" over those held by every peer still downloading (honest leechers + free-riders, the entropy of
+        series.csv). nan when no peer of that kind holds a piece. The file is streamed: only the entropies are kept.
+    '''
+    runs = defaultdict(list)
+    for i, d in enumerate(dirs):
+        path = Path(d) / "pieces.csv"
+        if not path.is_file():
+            continue
+        with open(path, newline="") as f:
+            for r in csv.DictReader(f):
+                honest = [int(x) for x in r["honest"].split()]
+                both = [h + int(x) for h, x in zip(honest, r["freerider"].split())]
+                runs[(tuple(r.get(c, "") for c in CONFIG_COLS), (i, r["seed"]))].append(
+                    (float(r["t"]), norm_entropy(honest), norm_entropy(both)))
+    return {k: tuple(map(list, zip(*sorted(v)))) for k, v in runs.items()}
 
 
 def plot_completion_cdf(by_config, labels, path):
@@ -304,6 +339,46 @@ def plot_piece_availability(dirs, peers, labels, path):
     return True
 
 
+def plot_honest_entropy(dirs, labels, path):
+    '''
+        Normalized entropy of the piece copies over time, from the pieces.csv snapshots (snapshot_entropies):
+        top, the copies held by the honest leechers still downloading; bottom, by honest leechers + free-riders,
+        as the entropy of availability.png but only at the snapshot times. One thin line per run, coloured by
+        configuration as in availability.png; snapshots with no copy are left blank. Returns False, writing
+        nothing, when no directory has pieces.csv.
+    '''
+    runs = snapshot_entropies(dirs)
+    if not runs:
+        return False
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    panels = ("normalized entropy\n(honest leechers only)", "normalized entropy\n(honest + free-riders)")
+    fig, axes = plt.subplots(len(panels), 1, sharex=True, sharey=True, figsize=(8, 6.5))
+    for k, (c, label) in enumerate(labels.items()):
+        mine = [v for (rc, _), v in sorted(runs.items()) if rc == c]
+        if not mine:
+            print(f"warning: no pieces.csv for [{label}]: not in honest_entropy.png", file=sys.stderr)
+            continue
+        n = f"{len(mine)} run{'s' if len(mine) > 1 else ''}"
+        for j, (t, honest, both) in enumerate(mine):
+            for ax, y in zip(axes, (honest, both)):
+                ax.plot(t, y, color=colors[k % len(colors)], lw=0.8, alpha=0.6,
+                        label=f"{label} ({n})" if j == 0 and ax is axes[0] else None)
+    for ax, ylabel in zip(axes, panels):
+        ax.set_ylabel(ylabel)
+        ax.grid(alpha=0.3)
+    axes[0].set_title("Piece availability entropy among the peers downloading\n"
+                      "(pieces.csv snapshots, one line per run)", fontsize=10)
+    axes[-1].set_xlabel("time (s)")
+    legend = axes[0].legend(fontsize=8)
+    for line in legend.get_lines():          # legend lines thicker and opaque, unlike the run lines
+        line.set_linewidth(2)
+        line.set_alpha(1)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return True
+
+
 LAST_PIECE_MARK = 60.0      # s: the legend of last_piece.png gives the fraction of honest leechers that waited longer
 
 
@@ -394,6 +469,10 @@ def main():
         written.append(out / "last_piece.png")
     else:
         print("no honest leecher finished (or no last_gap column): last_piece.png not written")
+    if plot_honest_entropy(a.dirs, labels, out / "honest_entropy.png"):
+        written.append(out / "honest_entropy.png")
+    else:
+        print("no directory has pieces.csv snapshots: honest_entropy.png not written")
     print("wrote " + ", ".join(str(p) for p in written))
 
 
