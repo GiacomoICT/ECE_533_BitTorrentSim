@@ -10,7 +10,7 @@ import plot_results
 
 SIM_DIR = Path(__file__).resolve().parents[2] / "sim"
 SCRIPT = Path(plot_results.__file__)
-FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png")
+FIGURES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png", "last_piece.png")
 
 
 def simulate(out, *args):
@@ -64,7 +64,14 @@ def test_piece_moments():
         "10% of honest leechers done", "50% of honest leechers done", "90% of honest leechers done"]
 
 
-def test_cli_writes_the_four_figures(tmp_path):
+def test_last_piece_waits_honest_leechers_that_finished():
+    peer = lambda kind, gap: {"kind": kind, "last_gap": gap}
+    rows = [peer("leecher", "3.5"), peer("leecher", "0.5"), peer("leecher", ""),    # "": did not finish
+            peer("freerider", "9"), peer("seed", ""), {"kind": "leecher"}]          # no column: older file
+    assert plot_results.last_piece_waits(rows) == [0.5, 3.5]
+
+
+def test_cli_writes_every_figure(tmp_path):
     simulate(tmp_path / "tft", "--free-riders", "0.25", "--piece-dt", "0.5")
     simulate(tmp_path / "random", "--free-riders", "0.25", "--policy", "random", "--piece-dt", "0.5")
     res = subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "tft"), str(tmp_path / "random"),
@@ -78,7 +85,8 @@ def test_cli_skips_ratio_and_pieces_without_data(tmp_path):
     simulate(tmp_path / "run", "--piece-dt", "0")       # no free-riders, no snapshots
     subprocess.run([sys.executable, str(SCRIPT), str(tmp_path / "run"), "--out", str(tmp_path / "fig")],
                    check=True, capture_output=True)
-    assert (tmp_path / "fig" / "completion_cdf.png").is_file() and (tmp_path / "fig" / "availability.png").is_file()
+    for name in ("completion_cdf.png", "availability.png", "last_piece.png"):
+        assert (tmp_path / "fig" / name).is_file()
     assert not (tmp_path / "fig" / "freerider_ratio.png").exists()
     assert not (tmp_path / "fig" / "piece_availability.png").exists()
 

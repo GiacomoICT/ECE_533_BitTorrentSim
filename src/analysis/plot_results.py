@@ -9,6 +9,8 @@
         piece_availability.png  copies of every piece held by honest leechers and by free-riders at four
                              moments of one run per configuration (from pieces.csv; written only if some
                              directory has it)
+        last_piece.png       fraction of the honest leechers that waited longer than x for their last piece,
+                             one curve per configuration, log-log (the last-piece problem)
 
     A configuration is one combination of the run parameters in CONFIG_COLS. Curves and bars are
     labelled with the parameters that differ between the loaded configurations; the runs of one
@@ -302,6 +304,63 @@ def plot_piece_availability(dirs, peers, labels, path):
     return True
 
 
+LAST_PIECE_MARK = 60.0      # s: the legend of last_piece.png gives the fraction of honest leechers that waited longer
+
+
+def last_piece_waits(rows):
+    '''
+        Wait for the last piece (last_gap: time between a peer's last two pieces, in s) of the honest leechers
+        in rows that finished, sorted. Rows without the column (older result files) give none.
+    '''
+    return sorted(float(r["last_gap"]) for r in rows if r["kind"] == "leecher" and r.get("last_gap", "") != "")
+
+
+def plot_last_piece(by_config, labels, path):
+    '''
+        Complementary CDF of the wait for the last piece of the honest leechers that finished: for every x,
+        the fraction of them that waited longer than x, one curve per configuration (same colours as in
+        availability.png). Both axes are logarithmic, so the few peers stuck on their last piece (the
+        last-piece problem) stay visible. The legend gives the fraction that waited more than LAST_PIECE_MARK
+        seconds, also marked by a dotted line. Returns False, writing nothing, when no configuration has data.
+    '''
+    colors = plt.rcParams["axes.prop_cycle"].by_key()["color"]
+    fig, ax = plt.subplots(figsize=(8, 5))
+    n_max, w_max = 0, 0.0
+    for k, (c, label) in enumerate(labels.items()):
+        waits = last_piece_waits(by_config.get(c, []))
+        if not waits:
+            continue
+        n = len(waits)
+        n_max, w_max = max(n_max, n), max(w_max, waits[-1])
+        # (n - i) / n of the peers waited at least waits[i]; "pre" steps give exactly the fraction waiting longer
+        # than x between two samples. A zero wait has no place on a log axis: it only lowers the first step.
+        pts = [(w, (n - i) / n) for i, w in enumerate(waits) if w > 0]
+        stuck = sum(w > LAST_PIECE_MARK for w in waits) / n
+        ax.step([w for w, _ in pts], [y for _, y in pts], where="pre", color=colors[k % len(colors)],
+                label=f"{label}: {stuck:.1%} wait > {LAST_PIECE_MARK:.0f} s ({n} peers)")
+    if not n_max:
+        plt.close(fig)
+        return False
+    ax.axvline(LAST_PIECE_MARK, color="gray", ls=":", lw=1)
+    ax.text(LAST_PIECE_MARK * 1.05, 1.0, f"{LAST_PIECE_MARK:.0f} s", color="gray", fontsize=8, va="top")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.set_ylim(0.5 / n_max, 1.3)
+    if w_max > 1:
+        ax.set_xlim(left=0.1)       # nearly every peer waits longer than 0.1 s: shorter waits are only empty space
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}"))
+    ax.yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{100 * v:g}%"))
+    ax.set_xlabel("wait for the last piece: time between a peer's last two pieces (s)")
+    ax.set_ylabel("honest leechers waiting longer")
+    ax.set_title("Wait for the last piece (honest leechers)")
+    ax.grid(alpha=0.3, which="major")
+    ax.legend(fontsize=8, loc="lower left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser(description="Plot the CSV files written by src/sim/simulation.py.")
     ap.add_argument("dirs", type=Path, nargs="+", help="result directories holding peers.csv and series.csv")
@@ -331,6 +390,10 @@ def main():
         written.append(out / "piece_availability.png")
     else:
         print("no directory has pieces.csv snapshots: piece_availability.png not written")
+    if plot_last_piece(by_config, labels, out / "last_piece.png"):
+        written.append(out / "last_piece.png")
+    else:
+        print("no honest leecher finished (or no last_gap column): last_piece.png not written")
     print("wrote " + ", ".join(str(p) for p in written))
 
 

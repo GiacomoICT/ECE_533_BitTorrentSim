@@ -8,7 +8,8 @@
     "n_regular_unchoke": 4,
     "share_idle_bandwidth": true,
     "choke_policy": "random",
-    "piece_policy": "random"
+    "piece_policy": "random",
+    "keep_piece_log": false
   },
   "sim": {
     "n_expected": 500,
@@ -31,21 +32,26 @@
     ],
     "free_riders": 0.25,
     "arrivals": "poisson",
-    "arrival_rate": 0.5,
+    "arrival_rate": 0.1,
     "arrival_window": null,
     "arrival_tau": null,
     "seeding": [
       [
         5.0,
-        0.83
+        0.7932
       ],
       [
-        300.0,
-        0.17
+        1500.0,
+        0.2034
+      ],
+      [
+        Infinity,
+        0.0034
       ]
     ],
     "until": 300000.0,
     "sample_dt": 1.0,
+    "piece_dt": 100.0,
     "n_neighbors": 50,
     "max_initiate": 40,
     "min_neighbors": 20

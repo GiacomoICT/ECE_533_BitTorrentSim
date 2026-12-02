@@ -117,7 +117,8 @@ PACKETS = {
     "conditions": ("standard swarm (tit-for-tat, rarest first, 25% free riders) under harder conditions",
                    [5, 6, 7, 8]),
 }
-FIGURE_FILES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png")
+FIGURE_FILES = ("completion_cdf.png", "availability.png", "freerider_ratio.png", "piece_availability.png",
+                "last_piece.png")
 
 
 def select_experiments(tokens):
