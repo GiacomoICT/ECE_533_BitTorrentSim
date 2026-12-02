@@ -6,7 +6,8 @@
             1 baseline              the baseline alone
             2 baseline_free_riders  baseline vs baseline + 25% free riders
             3 piece_selection       baseline vs rarest-first vs sequential pieces (no free riders)
-            4 peer_selection        baseline + 25% free riders vs tit-for-tat + 25% free riders
+            4 peer_selection        baseline + 25% free riders vs tit-for-tat + 25% free riders, both with
+                                    leecher capacities 250e3:0.15 500e3:0.6 1e6:0.25
         conditions - the standard swarm (tit-for-tat, rarest-first, 25% free riders) under harder conditions:
             5 flash_crowd           Poisson arrivals vs all peers at t=0
             6 file_size             50 MiB vs 500 MiB vs 2 GiB
@@ -36,6 +37,7 @@
         python src/run_experiments.py 3 --plots-only        # figures from the runs already done
         python src/run_experiments.py 4 --rerun             # run experiment 4 again, even runs already done
         python src/run_experiments.py --max-procs 4         # at most 4 simulation processes at once
+        python src/run_experiments.py --runs tft_random_fr25_cap15_60_25   # only this run (e.g. one per machine)
 """
 import argparse, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -70,20 +72,28 @@ COMMON = {
                                                             # >30000 s once only the seed serves them
 }
 
+# Leecher capacities of the peer-selection experiment (4), used by both its runs instead of COMMON's.
+PEER_SELECTION_CAPACITIES = ["250e3:0.15", "500e3:0.6", "1e6:0.25"]
+
 # run name (= directory name: <peer selection>_<piece selection>_fr<% free riders>[_<what else differs>])
 #   -> (description, overrides of COMMON)
 RUNS = {
     # ablation: the baseline and one choice at a time
     "random_random_fr0":        ("Baseline: random peer selection, random pieces, no free riders",
                                  {"--policy": "random", "--piece-policy": "random", "--free-riders": "0"}),
-    "random_random_fr25":       ("Baseline + 25% free riders (also the reference of peer selection)",
+    "random_random_fr25":       ("Baseline + 25% free riders",
                                  {"--policy": "random", "--piece-policy": "random"}),
     "random_rarest_fr0":        ("Piece selection: rarest first (random peers, no free riders)",
                                  {"--policy": "random", "--free-riders": "0"}),
     "random_sequential_fr0":    ("Piece selection: sequential (random peers, no free riders)",
                                  {"--policy": "random", "--piece-policy": "sequential", "--free-riders": "0"}),
-    "tft_random_fr25":          ("Peer selection: tit-for-tat (random pieces, 25% free riders)",
-                                 {"--piece-policy": "random"}),
+    "random_random_fr25_cap15_60_25": ("Peer selection reference: baseline + 25% free riders, capacities "
+                                       "250e3:0.15 500e3:0.6 1e6:0.25",
+                                       {"--policy": "random", "--piece-policy": "random",
+                                        "--capacity-classes": PEER_SELECTION_CAPACITIES}),
+    "tft_random_fr25_cap15_60_25":    ("Peer selection: tit-for-tat (random pieces, 25% free riders), capacities "
+                                       "250e3:0.15 500e3:0.6 1e6:0.25",
+                                       {"--piece-policy": "random", "--capacity-classes": PEER_SELECTION_CAPACITIES}),
     # conditions: the standard swarm (COMMON) and one harder condition at a time
     "tft_rarest_fr25":          ("Standard swarm: tit-for-tat, rarest first, 25% free riders (the reference "
                                  "of every condition)", {"--seeds": "10"}),
@@ -104,7 +114,7 @@ EXPERIMENTS = {
     1: ("baseline",             ["random_random_fr0"]),
     2: ("baseline_free_riders", ["random_random_fr0", "random_random_fr25"]),
     3: ("piece_selection",      ["random_random_fr0", "random_rarest_fr0", "random_sequential_fr0"]),
-    4: ("peer_selection",       ["random_random_fr25", "tft_random_fr25"]),
+    4: ("peer_selection",       ["random_random_fr25_cap15_60_25", "tft_random_fr25_cap15_60_25"]),
     5: ("flash_crowd",          ["tft_rarest_fr25", "tft_rarest_fr25_flash"]),
     6: ("file_size",            ["tft_rarest_fr25_50MiB", "tft_rarest_fr25", "tft_rarest_fr25_2GiB"]),
     7: ("free_riders",          ["tft_rarest_fr0", "tft_rarest_fr10", "tft_rarest_fr25", "tft_rarest_fr50"]),
@@ -284,6 +294,10 @@ def main():
     ap.add_argument("--no-plots", action="store_true", help="only run the simulations")
     ap.add_argument("--max-procs", type=int, default=max(1, (os.cpu_count() or 2) - 2),
                     help="simulation processes running at once (default: CPU count - 2)")
+    ap.add_argument("--runs", nargs="+", metavar="RUN",
+                    help="simulate only these runs (names from --list), e.g. to split an experiment across machines; "
+                         "figures only for the experiments whose runs are all done (default experiments: the ones "
+                         "using these runs)")
     ap.add_argument("--dry-run", action="store_true", help="print the commands without running them")
     ap.add_argument("--list", action="store_true", help="list the experiments and their runs, and exit")
     a = ap.parse_args()
@@ -291,6 +305,12 @@ def main():
         experiments = select_experiments(a.experiments)
     except ValueError as e:
         ap.error(str(e))
+    if a.runs:
+        unknown = [r for r in a.runs if r not in RUNS]
+        if unknown:
+            ap.error(f"unknown run {', '.join(unknown)}: use one of {', '.join(RUNS)}")
+        if not a.experiments:                           # the experiments these runs belong to
+            experiments = [n for n, (_, runs) in EXPERIMENTS.items() if set(runs) & set(a.runs)]
 
     if a.list:
         for packet, (about, members) in PACKETS.items():
@@ -301,10 +321,10 @@ def main():
                 name, runs = EXPERIMENTS[n]
                 print(f"  {n} {name}")
                 for r in runs:
-                    print(f"      {r:26s} {'done' if is_done(r, a.out) else '    '}  {RUNS[r][0]}")
+                    print(f"      {r:30s} {'done' if is_done(r, a.out) else '    '}  {RUNS[r][0]}")
         return
 
-    names = list(dict.fromkeys(r for n in experiments for r in EXPERIMENTS[n][1]))   # each run once
+    names = list(dict.fromkeys(a.runs or [r for n in experiments for r in EXPERIMENTS[n][1]]))   # each run once
     print("experiments: " + ", ".join(figure_set(n) for n in experiments))
     failed = []
     if not a.plots_only:

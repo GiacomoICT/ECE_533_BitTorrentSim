@@ -190,6 +190,7 @@ python src/run_experiments.py --list               # packets, experiments, their
 python src/run_experiments.py 6 --dry-run          # print the commands only
 python src/run_experiments.py 3 --plots-only       # figures from the runs already done
 python src/run_experiments.py 4 --rerun --max-procs 5
+python src/run_experiments.py --runs tft_random_fr25_cap15_60_25   # one run only (e.g. split an experiment over two PCs)
 ```
 
 The experiments come in two packets. In each comparison the first run is the reference.
@@ -201,7 +202,7 @@ The experiments come in two packets. In each comparison the first run is the ref
 | 1 | `baseline` | the baseline alone |
 | 2 | `baseline_free_riders` | baseline vs baseline + 25% free riders |
 | 3 | `piece_selection` | baseline (random pieces) vs rarest-first vs sequential, random peers, no free riders |
-| 4 | `peer_selection` | baseline + 25% free riders vs tit-for-tat + 25% free riders, random pieces |
+| 4 | `peer_selection` | baseline + 25% free riders vs tit-for-tat + 25% free riders, random pieces, leecher capacities `250e3:0.15 500e3:0.6 1e6:0.25` (both runs simulated for this experiment) |
 
 **`conditions`**: the standard swarm (tit-for-tat, rarest-first, 25% free riders; 10 seeds) under harder conditions.
 
