@@ -1,0 +1,1 @@
+--seeds 5 --policy tft --piece-policy random --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.15 500e3:0.6 1e6:0.25 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.1 --seeding 5:0.7932 1500:0.2034 inf:0.0034 --n-pieces 2000 --until 300000

@@ -1,0 +1,13 @@
+C:\Projects\ECE533_project\ECE_533_BitTorrentSim\.venv\Scripts\python.exe C:\Projects\ECE533_project\ECE_533_BitTorrentSim\src\sim\simulation.py --out C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25 --jobs 5 --seeds 5 --policy tft --piece-policy random --n-expected 500 --free-riders 0.25 --n-seeds 1 --capacity-classes 250e3:0.15 500e3:0.6 1e6:0.25 --seed-capacity 1e6 --arrivals poisson --arrival-rate 0.1 --seeding 5:0.7932 1500:0.2034 inf:0.0034 --n-pieces 2000 --until 300000
+
+policy tft, piece policy random, capacity classes 250000:0.15 500000:0.6 1000000:0.25, seed capacity 1000000 B/s, 500 non-seed peers (125 free-riders) + 1 seed(s), arrivals poisson (arrival_rate=0.1), seeding 5:0.7932 1500:0.2034 inf:0.0034, min neighbors 20, 5 seeds, 5 jobs, 2000 x 256 KiB pieces -> C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25
+  capacity classes, seed 0: 500/500 non-seed peers done (125/125 free-riders), median honest ct 978.3 s, ended t=7110.1 s, wall 2611.6 s
+  capacity classes, seed 1: 500/500 non-seed peers done (125/125 free-riders), median honest ct 978.2 s, ended t=6869.7 s, wall 2604.1 s
+  capacity classes, seed 2: 500/500 non-seed peers done (125/125 free-riders), median honest ct 968.0 s, ended t=7296.0 s, wall 2622.7 s
+  capacity classes, seed 3: 500/500 non-seed peers done (125/125 free-riders), median honest ct 975.8 s, ended t=6220.9 s, wall 2608.0 s
+  capacity classes, seed 4: 500/500 non-seed peers done (125/125 free-riders), median honest ct 957.5 s, ended t=6695.6 s, wall 2595.9 s
+  capacity classes, leecher up_cap 250000: 280/280 done, mean ct 1482.4 s, median 1483.9 s, max 2238.1 s
+  capacity classes, leecher up_cap 500000: 1125/1125 done, mean ct 999.3 s, median 981.2 s, max 1774.9 s
+  capacity classes, leecher up_cap 1000000: 470/470 done, mean ct 825.3 s, median 787.5 s, max 1568.1 s
+  capacity classes, freerider up_cap 0: 625/625 done, mean ct 2823.4 s, median 2814.1 s, max 5116.4 s
+wrote C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25\peers.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25\series.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25\pieces.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25\summary.csv, C:\Projects\ECE533_project\ECE_533_BitTorrentSim\results\experiments\tft_random_fr25_cap15_60_25\config.json
